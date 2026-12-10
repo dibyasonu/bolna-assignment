@@ -1,0 +1,28 @@
+# Python
+__pycache__/
+*.pyc
+*.egg-info/
+.venv/
+
+# Tool caches / coverage
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+.cache/
+.coverage
+htmlcov/
+
+# Env files (commit only the example)
+.env
+.env.*
+!.env.example
+
+# Editor / OS
+.vscode/
+.idea/
+.DS_Store
+
+# Local-only agent files (shared agent config like CLAUDE.md and .scratch/ stays tracked)
+CLAUDE.local.md
+.claude/settings.local.json
+.claude/worktrees/
