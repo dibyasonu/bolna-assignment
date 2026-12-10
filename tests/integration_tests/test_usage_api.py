@@ -105,6 +105,62 @@ async def test_usage_total_series_and_grouping(client: AsyncClient) -> None:
     ]
 
 
+async def test_usage_window_cutting_through_hours(client: AsyncClient) -> None:
+    """Whole hours (pre-summed) plus partial edge hours (raw) give exact totals."""
+    at = DAY1.replace(hour=10)
+    await _ingest(
+        client,
+        _event(
+            "before", quantity="1", occurred_at=(at + timedelta(minutes=15)).isoformat()
+        ),
+        _event(
+            "edge", quantity="2", occurred_at=(at + timedelta(minutes=45)).isoformat()
+        ),
+        _event(
+            "whole", quantity="4", occurred_at=(at + timedelta(minutes=90)).isoformat()
+        ),
+        _event(
+            "tail", quantity="8", occurred_at=(at + timedelta(minutes=122)).isoformat()
+        ),
+        _event(
+            "after",
+            quantity="16",
+            occurred_at=(at + timedelta(minutes=126)).isoformat(),
+        ),
+    )
+    window = {
+        "metric": "call_seconds",
+        "from": (at + timedelta(minutes=30)).isoformat(),  # 10:30
+        "to": (at + timedelta(minutes=125)).isoformat(),  # 12:05
+    }
+
+    total = await client.get("/v1/usage", params=window)
+    assert total.json()["buckets"] == [
+        {"start": None, "group": None, "total": "14.000000", "count": 3}
+    ]
+
+    hourly = await client.get("/v1/usage", params=window | {"granularity": "hour"})
+    assert [(b["start"], b["total"]) for b in hourly.json()["buckets"]] == [
+        ("2026-12-01T10:00:00Z", "2.000000"),
+        ("2026-12-01T11:00:00Z", "4.000000"),
+        ("2026-12-01T12:00:00Z", "8.000000"),
+    ]
+
+    by_call = await client.get(
+        "/v1/usage", params=window | {"group_by": "call_id", "granularity": "day"}
+    )
+    assert [(b["group"], b["total"]) for b in by_call.json()["buckets"]] == [
+        ("call_1", "14.000000")
+    ]
+
+
+async def test_retry_with_same_time_is_a_duplicate(client: AsyncClient) -> None:
+    """Dedupe key includes occurred_at: a retried event (sent as-is) is skipped."""
+    first = await _ingest(client, _event("x"))
+    retry = await _ingest(client, _event("x"))
+    assert (first["accepted"], retry["duplicates"]) == (1, 1)
+
+
 async def test_usage_rejects_backwards_range(client: AsyncClient) -> None:
     """'from' must come before 'to'."""
     response = await client.get(

@@ -85,6 +85,7 @@ Max load that meets every target, per run (higher is better).
 | Run 1: 1 worker | 50 users, 157 req/s | fails at 25 users | 25 users, 7,203 events/s | 66 req/s at 50 users |
 | Run 2: 4 workers | 100 users, 309 req/s | fails at 25 users | 50 users, 14,778 events/s | 128 req/s at 100 users |
 | Run 3: Postgres tuning | 100 users, 313 req/s | fails at 25 users | 50 users, 14,717 events/s | 123 req/s at 100 users |
+| Run 4: TimescaleDB hourly totals | 50 users, 161 req/s | fails at 25 users | 50 users, 13,904 events/s | 155 req/s at 200 users |
 
 ## Charts
 
@@ -267,5 +268,71 @@ budget Postgres groups with a hash table instead (35 MB, 1.37 s → 0.78 s alone
 
 - Settings cannot change how much work a query does: a 90-day heavy read
   still adds up ~10M raw events, and the database stays at 4 of 4 cores.
+
+## Run 4: TimescaleDB hourly totals
+
+**Change:** Postgres → TimescaleDB 2.32 (same Postgres 18, same settings and
+limits). `usage_events` becomes a hypertable (weekly chunks), and a continuous
+aggregate `usage_hourly` keeps per-hour sums per tenant / metric / subject
+(11.8M rows for 50M events). A background job re-sums changed hours every
+minute; the newest hour is summed from raw rows at query time, so results are
+never stale. `/v1/usage` reads whole hours from `usage_hourly` and only the
+partial hours at the edges from raw events; anything by `call_id` stays raw.
+The duplicate key now includes `occurred_at` (TimescaleDB requires it).
+
+Alone, the biggest tenant's 90-day queries drop from 0.12 / 0.63 / 0.78 s
+(total / per hour / per agent per day) to 0.06 / 0.07 / 0.08 s.
+
+### `normal`
+
+| Users | Req/s | Events/s | Read p95 | Write p95 | Errors | Result |
+|---|---|---|---|---|---|---|
+| 25 | 80 | 1,771 | 13 ms | 24 ms | 0% | PASS |
+| **50** | **161** | 3,939 | 15 ms | 26 ms | 0% | **PASS (max)** |
+| 100 | 299 | 6,939 | 130 ms | 160 ms | 0% | FAIL: read p95 |
+
+### `read-heavy`
+
+| Users | Req/s | Events/s | Read p95 | Write p95 | Errors | Result |
+|---|---|---|---|---|---|---|
+| 25 | 67 | 1,731 | 250 ms | 90 ms | 0% | FAIL: read p95 |
+
+### `write-heavy`
+
+| Users | Req/s | Events/s | Read p95 | Write p95 | Errors | Result |
+|---|---|---|---|---|---|---|
+| 25 | 78 | 7,437 | — | 31 ms | 0% | PASS |
+| **50** | 145 | **13,904** | — | 120 ms | 0% | **PASS (max)** |
+| 100 | 141 | 13,517 | — | 610 ms | 0% | FAIL: write p95 |
+
+### `stress`
+
+| Users | Req/s | Events/s | Writes p50 / p95 / p99 | Everyday reads p50 / p95 / p99 | Heavy reads p50 / p95 / p99 | Errors | API cores (of 2) | DB cores (of 4) |
+|---|---|---|---|---|---|---|---|---|
+| 25 | 75 | 2,931 | 16 ms / 36 ms / 78 ms | 8 ms / 23 ms / 63 ms | 66 ms / 120 ms / 210 ms | 0% | 0.6 | 1.0 |
+| 50 | 106 | 4,254 | 130 ms / 330 ms / 460 ms | 93 ms / 310 ms / 430 ms | 390 ms / 780 ms / 960 ms | 0% | 1.4 | 4.0 |
+| 100 | 141 | 5,547 | 360 ms / 690 ms / 860 ms | 270 ms / 650 ms / 890 ms | 800 ms / 1.5 s / 1.9 s | 0% | 1.8 | 4.1 |
+| 150 | 136 | 5,520 | 690 ms / 1.4 s / 1.9 s | 680 ms / 1.5 s / 2.0 s | 1.3 s / 2.3 s / 2.9 s | 0% | 1.9 | 4.0 |
+| **200** | **155** (peak) | 6,288 | 820 ms / 1.9 s / 2.3 s | 720 ms / 2.0 s / 2.9 s | 1.5 s / 2.7 s / 3.5 s | 0% | 1.9 | 4.0 |
+| 300 | 150 | 5,918 | 1.5 s / 2.5 s / 3.2 s | 1.5 s / 2.6 s / 4.0 s | 2.1 s / 3.3 s / 4.4 s | 0% | 1.8 | 4.0 |
+| 400 | 143 | 5,566 | 2.4 s / 3.7 s / 5.1 s | 2.4 s / 3.9 s / 5.2 s | 2.8 s / 4.5 s / 5.9 s | 0% | 1.8 | 4.0 |
+
+**What this shows:**
+
+- **Heavy reads are 30× faster:** p95 at 25 users 7.4 s → 250 ms, and 3.5×
+  the throughput (67 req/s). Still above the 100 ms target.
+- **All traffic at once peaks at 155 req/s** (200 users, run 3: 123). At 25
+  users the database uses 1 core instead of 3.4.
+- **Everyday traffic misses at 100 users** (p95 130 ms; run 3 passed with
+  54 ms). That step sits at the edge of the API's 2 cores, so small
+  differences decide it; at 50 users read p95 improves (21 → 15 ms).
+- **Writes are unchanged** (13,904 events/s at 50 writers). Any cost of
+  TimescaleDB on inserts is too small to see next to run-to-run noise.
+
+**Still to improve:**
+
+- 90-day charts per day still add up ~2,000 hourly rows per agent; the
+  database fills its 4 cores again from 50 users.
+- The API's CPU caps writes at about 14,000–15,000 events/s since run 2.
 
 <!-- generated:end -->

@@ -45,19 +45,23 @@ seed: .env ## WIPE data, load 100 tenants + 50M events. Smaller: make seed args=
 
 # The whole Postgres volume as one file, so a 50M seed is restored in a minute
 # instead of re-generated. The db is stopped first so the copy is consistent.
-SNAPSHOT := .seed/db.tar.zst
-DB_VOLUME := usage_events-db-data
+SNAPSHOT := .seed/db-tsdb.tar.zst
+# Each seed issues new API keys; the snapshot keeps the ones matching its data.
+SNAPSHOT_KEYS := .seed/db-tsdb.keys.csv
+DB_VOLUME := usage_events-tsdb-data
 VOLUME_TAR = docker run --rm -v $(DB_VOLUME):/data -v "$$(pwd)/.seed":/backup postgres:18.3-trixie
 
-db-snapshot: ## Save the database volume to .seed/db.tar.zst (e.g. right after make seed)
+db-snapshot: ## Save the database volume to .seed/db-tsdb.tar.zst (e.g. right after make seed)
 	docker compose stop db
-	$(VOLUME_TAR) sh -c 'tar -C /data -cf - . | zstd -T0 -3 -f -o /backup/db.tar.zst && chown $(shell id -u):$(shell id -g) /backup/db.tar.zst'
+	$(VOLUME_TAR) sh -c 'tar -C /data -cf - . | zstd -T0 -3 -f -o /backup/db-tsdb.tar.zst && chown $(shell id -u):$(shell id -g) /backup/db-tsdb.tar.zst'
+	cp .seed/tenant_keys.csv $(SNAPSHOT_KEYS)
 	docker compose start db
 
-db-restore: ## Replace the database volume with .seed/db.tar.zst
-	test -f $(SNAPSHOT)
+db-restore: ## Replace the database volume with .seed/db-tsdb.tar.zst
+	test -f $(SNAPSHOT) && test -f $(SNAPSHOT_KEYS)
 	docker compose stop db
-	$(VOLUME_TAR) sh -c 'find /data -mindepth 1 -delete && zstd -dc /backup/db.tar.zst | tar -C /data -xf -'
+	$(VOLUME_TAR) sh -c 'find /data -mindepth 1 -delete && zstd -dc /backup/db-tsdb.tar.zst | tar -C /data -xf -'
+	cp $(SNAPSHOT_KEYS) .seed/tenant_keys.csv
 	docker compose start db
 
 # Load test knobs: make loadtest host=https://... users=100 profile=read-heavy

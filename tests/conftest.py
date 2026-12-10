@@ -8,6 +8,7 @@ from sqlmodel import SQLModel
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from src.apps.tenants.service import create_tenant
+from src.apps.usage.models import TIMESCALE_SETUP
 from src.core.config import settings
 from src.core.database import get_session
 from src.main import app  # importing the app registers every table for create_all
@@ -24,9 +25,9 @@ def anyio_backend() -> str:
     return "asyncio"
 
 
-async def _admin(statement: str) -> None:
+async def _admin(statement: str, database: str = "postgres") -> None:
     admin = create_async_engine(
-        TEST_DB_URL.set(database="postgres"), isolation_level="AUTOCOMMIT"
+        TEST_DB_URL.set(database=database), isolation_level="AUTOCOMMIT"
     )
     async with admin.connect() as conn:
         await conn.execute(text(statement))
@@ -39,9 +40,14 @@ async def db_engine(anyio_backend: str) -> AsyncGenerator[AsyncEngine, None]:
     await _admin(f'DROP DATABASE IF EXISTS "{TEST_DB_NAME}" WITH (FORCE)')
     await _admin(f'CREATE DATABASE "{TEST_DB_NAME}"')
 
+    await _admin("CREATE EXTENSION IF NOT EXISTS timescaledb", TEST_DB_NAME)
     engine = create_async_engine(TEST_DB_URL)
     async with engine.begin() as conn:
         await conn.run_sync(SQLModel.metadata.create_all)
+    # Hypertable and usage_hourly, as the migration creates them. Continuous
+    # aggregates need a connection outside a transaction.
+    for statement in TIMESCALE_SETUP:
+        await _admin(statement, TEST_DB_NAME)
 
     yield engine
 

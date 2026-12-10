@@ -6,9 +6,14 @@ from typing import Any, Self
 from sqlalchemy import (
     BigInteger,
     CheckConstraint,
+    Column,
     DateTime,
     Enum,
     Index,
+    MetaData,
+    Numeric,
+    String,
+    Table,
     UniqueConstraint,
     func,
     text,
@@ -46,14 +51,25 @@ class Metric(StrEnum):
 
 
 class UsageEvent(SQLModel, table=True):
-    """One measured amount of one metric at one moment. Append-only."""
+    """One measured amount of one metric at one moment. Append-only.
+
+    A TimescaleDB hypertable partitioned by occurred_at (weekly chunks). The
+    usage_hourly continuous aggregate below keeps per-hour sums of it.
+    """
 
     __tablename__ = "usage_events"
     # Every index leads with tenant_id: each query only ever reads one tenant's rows.
     __table_args__ = (
         CheckConstraint("quantity >= 0", name="ck_usage_events_quantity_non_negative"),
-        # Dedupe is per tenant: two tenants may use the same event_id.
-        UniqueConstraint("tenant_id", "event_id", name="uq_usage_events_tenant_event"),
+        # Dedupe is per tenant: two tenants may use the same event_id. TimescaleDB
+        # requires the partitioning column in every unique key, so a retry is
+        # caught only when it repeats the same occurred_at (clients resend as-is).
+        UniqueConstraint(
+            "tenant_id",
+            "event_id",
+            "occurred_at",
+            name="uq_usage_events_tenant_event_occurred_at",
+        ),
         # (occurred_at, id) endings back GET /v1/events keyset paging, newest first.
         Index(
             "ix_usage_events_tenant_occurred_at_id", "tenant_id", "occurred_at", "id"
@@ -81,7 +97,14 @@ class UsageEvent(SQLModel, table=True):
         ),
     )
 
-    id: int | None = Field(default=None, primary_key=True, sa_type=BigInteger)
+    # Primary key is (id, occurred_at): a hypertable's keys must include its time
+    # column. id alone stays unique (one sequence) and orders GET /v1/events ties.
+    id: int | None = Field(
+        default=None,
+        primary_key=True,
+        sa_type=BigInteger,
+        sa_column_kwargs={"autoincrement": True},
+    )
     # No foreign key to tenants: it comes from a verified API key, and skipping the
     # FK check keeps the high-volume insert path lock-free.
     tenant_id: int = Field(sa_type=BigInteger)
@@ -100,7 +123,7 @@ class UsageEvent(SQLModel, table=True):
     quantity: Decimal = Field(max_digits=20, decimal_places=6)
     subject: str | None = Field(default=None, max_length=128)
     call_id: str | None = Field(default=None, max_length=128)
-    occurred_at: datetime = Field(sa_type=DateTime(timezone=True))
+    occurred_at: datetime = Field(primary_key=True, sa_type=DateTime(timezone=True))
     received_at: datetime | None = Field(
         default=None,
         sa_type=DateTime(timezone=True),
@@ -112,3 +135,50 @@ class UsageEvent(SQLModel, table=True):
         sa_type=JSONB,
         sa_column_kwargs={"server_default": text("'{}'::jsonb")},
     )
+
+
+# Hourly sums of usage_events, kept up to date by TimescaleDB in the background
+# (continuous aggregate, created in the migration). Not a SQLModel table: it is
+# read-only and must not be created by metadata.create_all.
+usage_hourly = Table(
+    "usage_hourly",
+    MetaData(),
+    Column("tenant_id", BigInteger),
+    Column("metric", String),
+    Column("subject", String),
+    Column("bucket", DateTime(timezone=True)),
+    Column("total", Numeric),
+    Column("count", BigInteger),
+)
+
+# DDL shared by the test database setup. The migration keeps its own copy.
+TIMESCALE_SETUP = [
+    """
+    SELECT create_hypertable(
+        'usage_events', by_range('occurred_at', INTERVAL '7 days'),
+        create_default_indexes => false, migrate_data => true
+    )
+    """,
+    """
+    CREATE MATERIALIZED VIEW usage_hourly
+    WITH (timescaledb.continuous, timescaledb.materialized_only = false) AS
+    SELECT tenant_id, metric, subject,
+           time_bucket(INTERVAL '1 hour', occurred_at) AS bucket,
+           sum(quantity) AS total, count(*) AS count
+    FROM usage_events
+    GROUP BY tenant_id, metric, subject, bucket
+    WITH NO DATA
+    """,
+    """
+    CREATE INDEX ix_usage_hourly_tenant_metric_bucket
+    ON usage_hourly (tenant_id, metric, bucket)
+    """,
+    # Re-sum changed hours every minute, over all history so late events are
+    # picked up; the newest hour is served from raw rows (real-time mode).
+    """
+    SELECT add_continuous_aggregate_policy(
+        'usage_hourly', start_offset => NULL, end_offset => INTERVAL '1 hour',
+        schedule_interval => INTERVAL '1 minute'
+    )
+    """,
+]

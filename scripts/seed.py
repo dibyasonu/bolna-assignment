@@ -157,6 +157,22 @@ async def _build_secondary_indexes(conn: AsyncConnection) -> None:
         await conn.execute(CreateIndex(index))
 
 
+async def _schedule_refresh(conn: AsyncConnection, *, enabled: bool) -> None:
+    """Pause or resume usage_hourly's refresh job.
+
+    Paused during the load: it would re-sum hours while millions of rows are
+    still arriving. The full refresh at the end covers everything.
+    """
+    await conn.execute(
+        text(
+            "SELECT alter_job(job_id, scheduled => :enabled) "
+            "FROM timescaledb_information.jobs "
+            "WHERE proc_name = 'policy_refresh_continuous_aggregate'"
+        ),
+        {"enabled": enabled},
+    )
+
+
 async def seed(tenants: int, events: int) -> None:
     """Wipe tenants, keys and events, then load fresh synthetic data."""
     if settings.app_env == "production":
@@ -173,6 +189,7 @@ async def seed(tenants: int, events: int) -> None:
         )
         first_tenant_id = await _create_tenants(conn, tenants)
         await _drop_secondary_indexes(conn)
+        await _schedule_refresh(conn, enabled=False)
     logger.info("Reset data; created {:,} tenants, keys in {}", tenants, KEYS_FILE)
 
     try:
@@ -199,11 +216,19 @@ async def seed(tenants: int, events: int) -> None:
         # Build even if the load fails, so the table never stays without them.
         async with engine.begin() as conn:
             await _build_secondary_indexes(conn)
+            await _schedule_refresh(conn, enabled=True)
 
     async with engine.connect() as conn:
         await conn.execution_options(isolation_level="AUTOCOMMIT")
         # Fresh statistics for the planner, and a visibility map for index-only scans.
         await conn.execute(text("VACUUM ANALYZE usage_events"))
+        # Fill usage_hourly for all loaded history; afterwards its refresh
+        # policy only re-sums hours that change.
+        logger.info("Refreshing usage_hourly")
+        await conn.execute(
+            text("CALL refresh_continuous_aggregate('usage_hourly', NULL, NULL)")
+        )
+        await conn.execute(text("ANALYZE usage_hourly"))
 
     await engine.dispose()
     logger.info("Seed done in {:.0f}s", time.perf_counter() - started)

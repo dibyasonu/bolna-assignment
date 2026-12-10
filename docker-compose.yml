@@ -25,12 +25,17 @@ x-app: &app
 
 services:
   db:
-    image: postgres:18.3-trixie
-    environment: *db-env
+    # Postgres 18 with the TimescaleDB extension (hypertables, continuous aggregates).
+    image: timescale/timescaledb:2.32.2-pg18
+    environment:
+      <<: *db-env
+      TIMESCALEDB_TELEMETRY: "off"
+      # Skip the image's auto-tuning; the settings below are sized by hand.
+      NO_TS_TUNE: "true"
     ports:
       - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     volumes:
-      - usage_events-db-data:/var/lib/postgresql
+      - usage_events-tsdb-data:/var/lib/postgresql
     # Fixed server size, so load-test numbers mean "on 4 cores / 8 GB".
     cpus: 4
     mem_limit: 8g
@@ -40,6 +45,10 @@ services:
     # (random_page_cost, effective_io_concurrency) stay default: the disk is unknown.
     command:
       - postgres
+      - -c
+      - shared_preload_libraries=timescaledb,pg_stat_statements
+      - -c
+      - pg_stat_statements.track_planning=on
       - -c
       - shared_buffers=2GB # 25% of RAM: Postgres's own page cache
       - -c
@@ -95,5 +104,5 @@ services:
         condition: service_completed_successfully
 
 volumes:
-  usage_events-db-data:
-    name: usage_events-db-data
+  usage_events-tsdb-data:
+    name: usage_events-tsdb-data
