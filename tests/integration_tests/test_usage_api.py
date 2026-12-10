@@ -251,6 +251,23 @@ async def test_usage_per_call_pages_by_call_id(client: AsyncClient) -> None:
     assert series.status_code == 422
 
 
+async def test_ingest_stores_every_field_in_its_column(client: AsyncClient) -> None:
+    """Distinct values per field: a swapped column in the insert SQL shows up."""
+    sent = {
+        "event_id": "roundtrip-1",
+        "metric": "llm_input_tokens",
+        "quantity": "12.345678",
+        "subject": "agent:alpha",
+        "call_id": "call_beta",
+        "occurred_at": "2026-12-01T10:00:00Z",
+        "properties": {"model": "x", "turns": 3},
+    }
+    await _ingest(client, sent)
+
+    [stored] = (await client.get("/v1/events")).json()["items"]
+    assert {key: stored[key] for key in sent} == sent
+
+
 async def test_retry_with_same_time_is_a_duplicate(client: AsyncClient) -> None:
     """Dedupe key includes occurred_at: a retried event (sent as-is) is skipped."""
     first = await _ingest(client, _event("x"))

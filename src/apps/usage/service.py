@@ -1,9 +1,9 @@
+import json
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from fastapi import HTTPException, status
-from sqlalchemy import BigInteger, Table, and_, func, literal, or_, union_all
-from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy import BigInteger, Table, and_, func, literal, or_, text, union_all
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 from sqlmodel.sql.expression import SelectOfScalar
@@ -22,18 +22,41 @@ from src.apps.usage.schemas import (
     UsageQuery,
 )
 
+# One fixed statement for any batch size: one array per column, unpacked by
+# unnest. Postgres prepares it once per connection. (Building a multi-row
+# INSERT with SQLAlchemy took two-thirds of the API's CPU under write load.)
+_INSERT_EVENTS = text("""
+    INSERT INTO usage_events
+        (tenant_id, event_id, metric, quantity, subject, call_id, occurred_at,
+         properties)
+    SELECT CAST(:tenant_id AS bigint), * FROM unnest(
+        CAST(:event_ids AS varchar[]), CAST(:metrics AS varchar[]),
+        CAST(:quantities AS numeric[]), CAST(:subjects AS varchar[]),
+        CAST(:call_ids AS varchar[]), CAST(:occurred_ats AS timestamptz[]),
+        CAST(:properties AS jsonb[])
+    )
+    ON CONFLICT (tenant_id, event_id, occurred_at) DO NOTHING
+    RETURNING id
+""")
+
 
 async def ingest_events(
     session: AsyncSession, tenant_id: int, events: list[EventIn]
 ) -> IngestResult:
     """Insert a batch in one statement; event_ids already sent are skipped."""
-    stmt = (
-        insert(UsageEvent)
-        .values([event.model_dump() | {"tenant_id": tenant_id} for event in events])
-        .on_conflict_do_nothing(index_elements=["tenant_id", "event_id", "occurred_at"])
-        .returning(col(UsageEvent.id))
-    )
-    accepted = len((await session.exec(stmt)).all())
+    params = {
+        "tenant_id": tenant_id,
+        "event_ids": [e.event_id for e in events],
+        "metrics": [e.metric.value for e in events],
+        "quantities": [e.quantity for e in events],
+        "subjects": [e.subject for e in events],
+        "call_ids": [e.call_id for e in events],
+        "occurred_ats": [e.occurred_at for e in events],
+        "properties": [json.dumps(e.properties) for e in events],
+    }
+    # Plain SQL on the session's connection: same transaction as the request.
+    conn = await session.connection()
+    accepted = len((await conn.execute(_INSERT_EVENTS, params)).all())
     return IngestResult(accepted=accepted, duplicates=len(events) - accepted)
 
 

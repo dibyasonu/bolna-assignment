@@ -1,0 +1,5 @@
+users,req_per_s,events_per_s,read_p95_ms,write_p95_ms,fail_pct,result
+25,79.2,1826,9,8,0.0,PASS
+50,162.0,4053,9,9,0.0,PASS
+100,320.8,7717,12,11,0.0,PASS
+200,401.2,9131,360,440,0.0,FAIL

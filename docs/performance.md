@@ -87,6 +87,7 @@ Max load that meets every target, per run (higher is better).
 | Run 3: Postgres tuning | 100 users, 313 req/s | fails at 25 users | 50 users, 14,717 events/s | 123 req/s at 100 users |
 | Run 4: TimescaleDB hourly totals | 50 users, 161 req/s | fails at 25 users | 50 users, 13,904 events/s | 155 req/s at 200 users |
 | Run 5: daily totals | 50 users, 160 req/s | 25 users, 73 req/s | 50 users, 14,486 events/s | 174 req/s at 300 users |
+| Run 6: hand-written insert | 100 users, 321 req/s | 25 users, 75 req/s | 50 users, 15,394 events/s | 196 req/s at 200 users |
 
 ## Charts
 
@@ -401,5 +402,70 @@ Alone, the biggest tenant's 90-day queries drop from 0.06 / 0.07 / 0.08 s
   been flat at about 14,500 events/s since run 2.
 - The 90-day per-hour chart is now the slowest read (it cannot use the daily
   totals).
+
+## Run 6: hand-written insert
+
+**Change:** `POST /v1/events` inserts with one hand-written SQL statement: one
+array per column, unpacked by `unnest`, the same text for every batch, so
+Postgres prepares it once per connection. Before, SQLAlchemy built a fresh
+multi-row `INSERT` (~770 parameters for 96 events) on every request.
+
+Found by profiling the API under load (py-spy, 100 users): the API was at its
+2-core limit, and **67% of its CPU in `write-heavy` (43% in `normal`) went to
+SQLAlchemy building that statement**. JSON was 1–2% and Pydantic 3–5%, so
+faster JSON or a queue in front of the database would not have helped. After
+the change, building SQL takes 4% of the API's CPU.
+
+### `normal`
+
+| Users | Req/s | Events/s | Read p95 | Write p95 | Errors | Result |
+|---|---|---|---|---|---|---|
+| 25 | 79 | 1,826 | 9 ms | 8 ms | 0% | PASS |
+| 50 | 162 | 4,053 | 9 ms | 9 ms | 0% | PASS |
+| **100** | **321** | 7,717 | 12 ms | 11 ms | 0% | **PASS (max)** |
+| 200 | 401 | 9,131 | 360 ms | 440 ms | 0% | FAIL: read p95, write p95 |
+
+### `read-heavy`
+
+| Users | Req/s | Events/s | Read p95 | Write p95 | Errors | Result |
+|---|---|---|---|---|---|---|
+| **25** | **75** | 1,829 | 85 ms | 28 ms | 0% | **PASS (max)** |
+| 50 | 85 | 2,678 | 950 ms | 470 ms | 0% | FAIL: read p95, write p95 |
+
+### `write-heavy`
+
+| Users | Req/s | Events/s | Read p95 | Write p95 | Errors | Result |
+|---|---|---|---|---|---|---|
+| 25 | 80 | 7,664 | — | 8 ms | 0% | PASS |
+| **50** | 160 | **15,394** | — | 9 ms | 0% | **PASS (max)** |
+| 100 | 284 | 27,227 | — | 310 ms | 0% | FAIL: write p95 |
+
+### `stress`
+
+| Users | Req/s | Events/s | Writes p50 / p95 / p99 | Everyday reads p50 / p95 / p99 | Heavy reads p50 / p95 / p99 | Errors | API cores (of 2) | DB cores (of 4) |
+|---|---|---|---|---|---|---|---|---|
+| 25 | 78 | 3,022 | 7 ms / 13 ms / 35 ms | 8 ms / 19 ms / 39 ms | 36 ms / 89 ms / 120 ms | 0% | 0.4 | 0.7 |
+| 50 | 155 | 6,114 | 8 ms / 31 ms / 110 ms | 9 ms / 38 ms / 120 ms | 40 ms / 120 ms / 230 ms | 0% | 0.8 | 1.7 |
+| 100 | 161 | 6,322 | 260 ms / 690 ms / 960 ms | 190 ms / 570 ms / 890 ms | 430 ms / 1.6 s / 1.9 s | 0% | 1.2 | 3.9 |
+| 150 | 196 | 7,618 | 430 ms / 800 ms / 990 ms | 370 ms / 700 ms / 900 ms | 590 ms / 1.5 s / 1.9 s | 0% | 1.4 | 3.9 |
+| **200** | **196** (peak) | 7,598 | 690 ms / 1.2 s / 1.4 s | 610 ms / 1.1 s / 1.5 s | 880 ms / 1.8 s / 2.3 s | 0% | 1.5 | 3.9 |
+| 300 | 184 | 7,051 | 1.3 s / 2.0 s / 2.6 s | 1.2 s / 2.0 s / 2.6 s | 1.5 s / 2.6 s / 3.0 s | 0% | 1.5 | 3.9 |
+| 400 | 176 | 6,718 | 1.9 s / 2.9 s / 4.0 s | 1.8 s / 2.8 s / 4.0 s | 2.1 s / 3.4 s / 4.5 s | 0% | 1.5 | 3.9 |
+
+**What this shows:**
+
+- **Writes nearly double:** 100 writers push 27,227 events/s (run 5:
+  14,174), and write p95 at 50 writers drops 59 → 9 ms.
+- **Everyday traffic passes 100 users again** at 321 req/s with p95 12 ms
+  (run 5 missed with 230 ms): the API has CPU left for reads.
+- **All traffic at once peaks at 196 req/s** (150–200 users, run 5: 174).
+  At 25 users the API uses 0.4 cores instead of 0.6.
+- **Heavy reads are unchanged** (p95 85 ms at 25 users; 50 users miss).
+
+**Still to improve:**
+
+- With the API lighter, the database is the limit again: 3.9 of 4 cores
+  from 100 users. Its most expensive read is the 90-day per-hour chart (659
+  ms on average), which sums hourly rows for every agent.
 
 <!-- generated:end -->

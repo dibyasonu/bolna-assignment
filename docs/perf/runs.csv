@@ -4,3 +4,4 @@ run,label
 3,Run 3: Postgres tuning
 4,Run 4: TimescaleDB hourly totals
 5,Run 5: daily totals
+6,Run 6: hand-written insert
