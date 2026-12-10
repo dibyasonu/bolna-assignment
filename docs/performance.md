@@ -83,6 +83,7 @@ Max load that meets every target, per run (higher is better).
 | Run | `normal` | `read-heavy` | `write-heavy` | `stress` peak |
 |---|---|---|---|---|
 | Run 1: 1 worker | 50 users, 157 req/s | fails at 25 users | 25 users, 7,203 events/s | 66 req/s at 50 users |
+| Run 2: 4 workers | 100 users, 309 req/s | fails at 25 users | 50 users, 14,778 events/s | 128 req/s at 100 users |
 
 ## Charts
 
@@ -150,5 +151,61 @@ partitioning.
 - One API process uses at most one of its two cores, so requests queue
   in the API.
 - Heavy reads re-add raw events on every request and fill the database.
+
+## Run 2: 4 workers
+
+**Change:** `API_WORKERS=4`, which starts uvicorn with `--workers 4` and no
+`--reload`. Each worker has its own SQLAlchemy pool (5 + 10 overflow), so at
+most 60 of Postgres's 100 connections. Everything else as in run 1.
+
+### `normal`
+
+| Users | Req/s | Events/s | Read p95 | Write p95 | Errors | Result |
+|---|---|---|---|---|---|---|
+| 25 | 79 | 1,792 | 18 ms | 19 ms | 0% | PASS |
+| 50 | 159 | 3,914 | 21 ms | 23 ms | 0% | PASS |
+| **100** | **309** | 7,274 | 55 ms | 53 ms | 0% | **PASS (max)** |
+| 200 | 347 | 8,347 | 540 ms | 520 ms | 0% | FAIL: read p95, write p95 |
+
+### `read-heavy`
+
+| Users | Req/s | Events/s | Read p95 | Write p95 | Errors | Result |
+|---|---|---|---|---|---|---|
+| 25 | 19 | 1,469 | 8,400 ms | 160 ms | 0% | FAIL: read p95 |
+
+### `write-heavy`
+
+| Users | Req/s | Events/s | Read p95 | Write p95 | Errors | Result |
+|---|---|---|---|---|---|---|
+| 25 | 78 | 7,506 | — | 25 ms | 0% | PASS |
+| **50** | 154 | **14,778** | — | 46 ms | 0% | **PASS (max)** |
+| 100 | 159 | 15,213 | — | 510 ms | 0% | FAIL: write p95 |
+
+### `stress`
+
+| Users | Req/s | Events/s | Writes p50 / p95 / p99 | Everyday reads p50 / p95 / p99 | Heavy reads p50 / p95 / p99 | Errors | API cores (of 2) | DB cores (of 4) |
+|---|---|---|---|---|---|---|---|---|
+| 25 | 65 | 2,893 | 18 ms / 53 ms / 88 ms | 15 ms / 61 ms / 91 ms | 860 ms / 1.5 s / 1.9 s | 0% | 0.6 | 3.4 |
+| 50 | 91 | 4,517 | 100 ms / 240 ms / 350 ms | 150 ms / 470 ms / 700 ms | 3.0 s / 7.5 s / 7.8 s | 0% | 1.0 | 3.9 |
+| **100** | **128** (peak) | 6,757 | 220 ms / 570 ms / 1.1 s | 290 ms / 1.2 s / 2.0 s | 7.4 s / 13.0 s / 15.0 s | 0% | 1.5 | 4.0 |
+| 150 | 106 | 5,557 | 620 ms / 1.4 s / 2.1 s | 860 ms / 2.3 s / 3.3 s | 10.0 s / 17.0 s / 18.0 s | 0% | 1.2 | 3.8 |
+| 200 | 82 | 4,290 | 1.0 s / 4.2 s / 5.2 s | 1.6 s / 4.8 s / 6.7 s | 13.0 s / 19.0 s / 21.0 s | 0% | 1.0 | 3.9 |
+
+**What this shows:**
+
+- **Everyday traffic doubles:** 100 users pass at 309 req/s; at 50 users read
+  p95 halves (41 → 21 ms).
+- **Writes:** 50 writers now pass at 14,778 events/s (run 1 failed there);
+  100 writers reach 15,213 events/s but miss the p95 target.
+- **Heavy reads:** 19 req/s at 25 users (2.3×), but p95 stays at 8.4 s: the
+  time is spent in the database, not the API.
+- **All traffic at once peaks at 128 req/s** (100 users), about 2× run 1.
+  Heavy reads get slower under that load (p95 at 50 users 4.4 → 7.5 s):
+  four workers send more slow queries to the same 4 database cores at once.
+
+**Still to improve:**
+
+- The database is at 4 of 4 cores in every stress step, and heavy reads take
+  most of it.
 
 <!-- generated:end -->

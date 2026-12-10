@@ -52,7 +52,11 @@ services:
 
   api:
     <<: *app
-    command: uvicorn src.main:app --host 0.0.0.0 --port 8000 --reload --timeout-graceful-shutdown 30
+    # API_WORKERS=1 (default): one process that reloads on code changes.
+    # API_WORKERS>1: that many processes and no reload, as in production.
+    command: >-
+      sh -c 'w=${API_WORKERS:-1}; exec uvicorn src.main:app --host 0.0.0.0 --port 8000
+      --timeout-graceful-shutdown 30 --workers $$w $$([ $$w = 1 ] && echo --reload)'
     # Docker's default is 10s before SIGKILL; give uvicorn's 30s drain room.
     stop_grace_period: 35s
     # Fixed server size, so load-test numbers mean "on 2 cores / 2 GB".
