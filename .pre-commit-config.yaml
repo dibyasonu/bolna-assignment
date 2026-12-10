@@ -28,7 +28,7 @@ repos:
             language: system
             pass_filenames: false
             always_run: true
-            args: ["check", "src", "tests", "alembic", "--fix"]
+            args: ["check", "src", "tests", "alembic", "scripts", "--fix"]
 
           - id: ty
             name: Validate types with ty

@@ -31,6 +31,9 @@ services:
       - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     volumes:
       - usage_events-db-data:/var/lib/postgresql
+    # Fixed server size, so load-test numbers mean "on 4 cores / 8 GB".
+    cpus: 4
+    mem_limit: 8g
     restart: always
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
@@ -52,6 +55,9 @@ services:
     command: uvicorn src.main:app --host 0.0.0.0 --port 8000 --reload --timeout-graceful-shutdown 30
     # Docker's default is 10s before SIGKILL; give uvicorn's 30s drain room.
     stop_grace_period: 35s
+    # Fixed server size, so load-test numbers mean "on 2 cores / 2 GB".
+    cpus: 2
+    mem_limit: 2g
     restart: always
     ports:
       - "8000:8000"

@@ -18,6 +18,12 @@ coverage.xml
 *.log
 htmlcov/
 
+# Raw API keys of seeded tenants (written by `make seed`)
+.seed/
+
+# Load test reports (written by `make loadtest`)
+scripts/loadtest/results/
+
 # Env files (commit only the example)
 .env
 .env.*

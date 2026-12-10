@@ -21,6 +21,9 @@ make help       # list all targets
 make test       # pytest against a throwaway Postgres database, inside compose
 make lint       # ruff, ty, hygiene hooks
 make revision m="add events table"   # autogenerate a migration
+make seed       # WIPE data, load 100 tenants + 50M events (about 6 min)
+make loadtest   # live Locust UI on http://localhost:8089; host=<url> to target prod
+make loadtest time=2m   # headless run with a summary table (used for the log below)
 ```
 
 ## Layout
@@ -28,8 +31,9 @@ make revision m="add events table"   # autogenerate a migration
 ```
 src/
   core/        config, database (engine + session dependency), logging
-  apps/        one package per feature: models, schemas, views, services
+  apps/        one package per feature: models, schemas, router, service
   main.py      FastAPI app, lifespan, router wiring
 alembic/       migrations
+scripts/       seed.py (bulk data), loadtest/locustfile.py (Locust)
 tests/
 ```
