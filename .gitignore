@@ -1,8 +1,11 @@
 # Python
 __pycache__/
-*.pyc
+*.py[cod]
 *.egg-info/
 .venv/
+venv/
+build/
+dist/
 
 # Tool caches / coverage
 .mypy_cache/
@@ -10,6 +13,9 @@ __pycache__/
 .pytest_cache/
 .cache/
 .coverage
+.coverage.*
+coverage.xml
+*.log
 htmlcov/
 
 # Env files (commit only the example)

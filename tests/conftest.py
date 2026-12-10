@@ -1,0 +1,80 @@
+from collections.abc import AsyncGenerator
+
+import pytest
+from httpx import ASGITransport, AsyncClient
+from sqlalchemy import URL, text
+from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
+from sqlmodel import SQLModel
+from sqlmodel.ext.asyncio.session import AsyncSession
+
+from src.core.config import settings
+from src.core.database import get_session
+from src.main import app
+
+# Tests run against a throwaway `<db>_test` database next to the dev one.
+_app_url = settings.database_url
+TEST_DB_NAME = f"{_app_url.database}_test"
+TEST_DB_URL: URL = _app_url.set(database=TEST_DB_NAME)
+
+
+@pytest.fixture(scope="session")
+def anyio_backend() -> str:
+    """Run async tests on asyncio."""
+    return "asyncio"
+
+
+async def _admin(statement: str) -> None:
+    admin = create_async_engine(
+        TEST_DB_URL.set(database="postgres"), isolation_level="AUTOCOMMIT"
+    )
+    async with admin.connect() as conn:
+        await conn.execute(text(statement))
+    await admin.dispose()
+
+
+@pytest.fixture(scope="session")
+async def db_engine(anyio_backend: str) -> AsyncGenerator[AsyncEngine, None]:
+    """Create the test database and its tables once per test session."""
+    await _admin(f'DROP DATABASE IF EXISTS "{TEST_DB_NAME}" WITH (FORCE)')
+    await _admin(f'CREATE DATABASE "{TEST_DB_NAME}"')
+
+    engine = create_async_engine(TEST_DB_URL)
+    async with engine.begin() as conn:
+        await conn.run_sync(SQLModel.metadata.create_all)
+
+    yield engine
+
+    await engine.dispose()
+    await _admin(f'DROP DATABASE IF EXISTS "{TEST_DB_NAME}" WITH (FORCE)')
+
+
+@pytest.fixture
+async def db_session(db_engine: AsyncEngine) -> AsyncGenerator[AsyncSession, None]:
+    """Session inside a transaction that is rolled back after each test.
+
+    Commits made by the code under test become SAVEPOINT releases, so nothing
+    leaks between tests.
+    """
+    async with db_engine.connect() as conn:
+        trans = await conn.begin()
+        session = AsyncSession(
+            bind=conn,
+            expire_on_commit=False,
+            join_transaction_mode="create_savepoint",
+        )
+        try:
+            yield session
+        finally:
+            await session.close()
+            await trans.rollback()
+
+
+@pytest.fixture
+async def client(db_session: AsyncSession) -> AsyncGenerator[AsyncClient, None]:
+    """HTTP client for the app, with requests using the test session."""
+    app.dependency_overrides[get_session] = lambda: db_session
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as ac:
+        yield ac
+    app.dependency_overrides.clear()

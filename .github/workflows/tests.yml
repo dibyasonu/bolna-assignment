@@ -1,0 +1,26 @@
+name: CI
+
+on: push
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - name: Install deps
+        run: uv sync --locked
+      - name: Lint, format, type-check, hygiene hooks
+        run: uv run pre-commit run --all-files --show-diff-on-failure
+
+  pytest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # Runners ship Docker with the compose v2 plugin; no setup action needed.
+      - name: Run tests against Postgres
+        # make creates .env with a random Postgres password first.
+        run: make test
+      - name: Stop containers
+        if: always()
+        run: docker compose down -v

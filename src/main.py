@@ -1,0 +1,36 @@
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI
+from loguru import logger
+from sqlalchemy import literal
+from sqlmodel import select
+
+from src.core.config import settings
+from src.core.database import DbSessionDep, engine
+from src.core.exceptions import unhandled_exception_handler
+from src.core.logging import configure_logging
+from src.core.middleware import request_logging_middleware
+
+configure_logging(settings.log_level, settings.app_env)
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI) -> AsyncGenerator[None]:
+    """Startup / shutdown hooks for the application."""
+    logger.info("Starting {} env={}", settings.app_name, settings.app_env)
+    yield
+    await engine.dispose()
+    logger.info("Shutdown complete for {} (engine disposed)", settings.app_name)
+
+
+app = FastAPI(title=settings.app_name, version="0.1.0", lifespan=lifespan)
+app.middleware("http")(request_logging_middleware)
+app.add_exception_handler(Exception, unhandled_exception_handler)
+
+
+@app.get("/healthcheck", tags=["health"])
+async def healthcheck(session: DbSessionDep) -> dict[str, str]:
+    """Return ok when the API is up and can reach Postgres."""
+    await session.exec(select(literal(1)))
+    return {"status": "ok"}

@@ -1,0 +1,66 @@
+# Values come from .env (gitignored); `make` creates it with a random password.
+x-db-env: &db-env
+  POSTGRES_USER: ${POSTGRES_USER:-postgres}
+  POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD not set; run `make up` or create .env from .env.example}
+  POSTGRES_DB: ${POSTGRES_DB:-usage_events}
+
+# Shared by api and migrator.
+x-app: &app
+  build:
+    context: .
+    target: dev
+  image: usage_events:latest
+  env_file:
+    - path: .env
+      required: false
+  environment:
+    <<: *db-env
+    # Inside the compose network the database is the `db` service.
+    POSTGRES_HOST: db
+    POSTGRES_PORT: 5432
+    # The source is bind-mounted; keep root-owned caches out of the host checkout.
+    PYTHONDONTWRITEBYTECODE: "1"
+  volumes:
+    - .:/app
+
+services:
+  db:
+    image: postgres:18.3-trixie
+    environment: *db-env
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - usage_events-db-data:/var/lib/postgresql
+    restart: always
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 2s
+      timeout: 3s
+      retries: 40
+
+  # One-shot: applies migrations, then exits; api waits for it to succeed.
+  migrator:
+    <<: *app
+    command: alembic upgrade head
+    restart: "no"
+    depends_on:
+      db:
+        condition: service_healthy
+
+  api:
+    <<: *app
+    command: uvicorn src.main:app --host 0.0.0.0 --port 8000 --reload --timeout-graceful-shutdown 30
+    # Docker's default is 10s before SIGKILL; give uvicorn's 30s drain room.
+    stop_grace_period: 35s
+    restart: always
+    ports:
+      - "8000:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+      migrator:
+        condition: service_completed_successfully
+
+volumes:
+  usage_events-db-data:
+    name: usage_events-db-data

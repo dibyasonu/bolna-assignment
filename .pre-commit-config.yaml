@@ -1,0 +1,38 @@
+---
+# See https://pre-commit.com for more information
+# See https://pre-commit.com/hooks.html for more hooks
+repos:
+    - repo: https://github.com/pre-commit/pre-commit-hooks
+      rev: v6.0.0
+      hooks:
+          - id: check-merge-conflict
+          - id: check-yaml
+          - id: check-toml
+          - id: end-of-file-fixer
+          - id: trailing-whitespace
+          - id: detect-private-key
+
+    - repo: local
+      hooks:
+
+          - id: ruff-format
+            name: Format with Ruff
+            entry: uv run ruff format
+            language: system
+            pass_filenames: false
+            always_run: true
+
+          - id: ruff
+            name: Check with Ruff
+            entry: uv run ruff
+            language: system
+            pass_filenames: false
+            always_run: true
+            args: ["check", "src", "tests", "alembic", "--fix"]
+
+          - id: ty
+            name: Validate types with ty
+            entry: uv run ty check
+            language: system
+            types: [python]
+            pass_filenames: false
