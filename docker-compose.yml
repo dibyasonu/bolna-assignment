@@ -34,6 +34,29 @@ services:
     # Fixed server size, so load-test numbers mean "on 4 cores / 8 GB".
     cpus: 4
     mem_limit: 8g
+    # Docker's 64 MB default is too small for parallel queries with this work_mem.
+    shm_size: 1g
+    # Sized for the 8 GB / 4-core limit above. Disk-type settings
+    # (random_page_cost, effective_io_concurrency) stay default: the disk is unknown.
+    command:
+      - postgres
+      - -c
+      - shared_buffers=2GB # 25% of RAM: Postgres's own page cache
+      - -c
+      - effective_cache_size=6GB # planner hint: own cache + OS file cache
+      - -c
+      - work_mem=64MB # per sort; caps each sort step of a query
+      - -c
+      # Hash grouping may use 8 x work_mem. The planner overestimates the
+      # usage queries' groups; with less it sorts on disk (1.4 s) instead of
+      # hashing in ~35 MB (0.8 s).
+      - hash_mem_multiplier=8
+      - -c
+      - maintenance_work_mem=512MB # index builds and VACUUM
+      - -c
+      - max_wal_size=4GB # fewer checkpoints under heavy writes
+      - -c
+      - max_parallel_workers=4 # one per core
     restart: always
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]

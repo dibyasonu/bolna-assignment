@@ -84,6 +84,7 @@ Max load that meets every target, per run (higher is better).
 |---|---|---|---|---|
 | Run 1: 1 worker | 50 users, 157 req/s | fails at 25 users | 25 users, 7,203 events/s | 66 req/s at 50 users |
 | Run 2: 4 workers | 100 users, 309 req/s | fails at 25 users | 50 users, 14,778 events/s | 128 req/s at 100 users |
+| Run 3: Postgres tuning | 100 users, 313 req/s | fails at 25 users | 50 users, 14,717 events/s | 123 req/s at 100 users |
 
 ## Charts
 
@@ -207,5 +208,64 @@ most 60 of Postgres's 100 connections. Everything else as in run 1.
 
 - The database is at 4 of 4 cores in every stress step, and heavy reads take
   most of it.
+
+## Run 3: Postgres tuning
+
+**Change:** Postgres settings sized for the 4-core / 8 GB container (in
+`docker-compose.yml`): `shared_buffers` 2 GB, `effective_cache_size` 6 GB,
+`work_mem` 64 MB, `hash_mem_multiplier` 8, `maintenance_work_mem` 512 MB,
+`max_wal_size` 4 GB, `max_parallel_workers` 4, and `shm_size` 1 GB. Disk-type
+settings stay default because the production disk is unknown. API as in run 2
+(4 workers).
+
+`hash_mem_multiplier` is there because `work_mem` alone did not help: the
+per-agent-per-day query needs ~119 MB to sort in memory, and with a larger hash
+budget Postgres groups with a hash table instead (35 MB, 1.37 s → 0.78 s alone).
+
+### `normal`
+
+| Users | Req/s | Events/s | Read p95 | Write p95 | Errors | Result |
+|---|---|---|---|---|---|---|
+| 25 | 81 | 1,834 | 13 ms | 19 ms | 0% | PASS |
+| 50 | 159 | 3,931 | 21 ms | 21 ms | 0% | PASS |
+| **100** | **313** | 7,349 | 54 ms | 56 ms | 0% | **PASS (max)** |
+| 200 | 355 | 8,461 | 480 ms | 490 ms | 0% | FAIL: read p95, write p95 |
+
+### `read-heavy`
+
+| Users | Req/s | Events/s | Read p95 | Write p95 | Errors | Result |
+|---|---|---|---|---|---|---|
+| 25 | 19 | 1,440 | 7,400 ms | 180 ms | 0% | FAIL: read p95 |
+
+### `write-heavy`
+
+| Users | Req/s | Events/s | Read p95 | Write p95 | Errors | Result |
+|---|---|---|---|---|---|---|
+| 25 | 77 | 7,429 | — | 28 ms | 0% | PASS |
+| **50** | 153 | **14,717** | — | 49 ms | 0% | **PASS (max)** |
+| 100 | 150 | 14,414 | — | 590 ms | 0% | FAIL: write p95 |
+
+### `stress`
+
+| Users | Req/s | Events/s | Writes p50 / p95 / p99 | Everyday reads p50 / p95 / p99 | Heavy reads p50 / p95 / p99 | Errors | API cores (of 2) | DB cores (of 4) |
+|---|---|---|---|---|---|---|---|---|
+| 25 | 67 | 2,925 | 17 ms / 45 ms / 77 ms | 10 ms / 38 ms / 75 ms | 340 ms / 1.1 s / 1.4 s | 0% | 0.6 | 3.4 |
+| 50 | 91 | 4,216 | 140 ms / 300 ms / 390 ms | 120 ms / 360 ms / 500 ms | 1.9 s / 4.7 s / 5.2 s | 0% | 1.1 | 4.0 |
+| **100** | **123** (peak) | 5,819 | 320 ms / 670 ms / 880 ms | 300 ms / 820 ms / 1.6 s | 6.0 s / 12.0 s / 14.0 s | 0% | 1.4 | 4.0 |
+| 150 | 100 | 4,659 | 880 ms / 1.5 s / 1.9 s | 830 ms / 1.8 s / 2.5 s | 7.0 s / 16.0 s / 18.0 s | 0% | 1.3 | 4.0 |
+| 200 | 78 | 3,571 | 1.4 s / 4.4 s / 6.0 s | 1.4 s / 4.7 s / 6.1 s | 12.0 s / 22.0 s / 24.0 s | 0% | 1.0 | 4.0 |
+
+**What this shows:**
+
+- **Heavy reads are a little faster:** p95 at 25 users 8.4 → 7.4 s; with all
+  traffic at once 1.5 → 1.1 s at 25 users.
+- **Everyday traffic and writes are unchanged** within run-to-run noise:
+  100 users at 313 req/s, 50 writers at 14,717 events/s.
+- **All traffic at once peaks at 123 req/s** (100 users), the same as run 2.
+
+**Still to improve:**
+
+- Settings cannot change how much work a query does: a 90-day heavy read
+  still adds up ~10M raw events, and the database stays at 4 of 4 cores.
 
 <!-- generated:end -->
