@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 from sqlmodel import SQLModel
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+import src.apps.usage.models  # noqa: F401  (registers tables for create_all)
 from src.core.config import settings
 from src.core.database import get_session
 from src.main import app
