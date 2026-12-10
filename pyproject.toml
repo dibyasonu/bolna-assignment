@@ -17,6 +17,7 @@ dependencies = [
   "httptools >=0.7.1,<1",
   "loguru >=0.7.3,<1",
   "sqlmodel >=0.0.50,<1",
+  "fastapi-pagination[sqlmodel] >=0.16.4,<1",
 ]
 
 [dependency-groups]

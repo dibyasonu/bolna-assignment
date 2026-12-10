@@ -2,10 +2,12 @@ from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
+from fastapi_pagination import add_pagination
 from loguru import logger
 from sqlalchemy import literal
 from sqlmodel import select
 
+from src.apps.usage.router import router as usage_router
 from src.core.config import settings
 from src.core.database import DbSessionDep, engine
 from src.core.exceptions import unhandled_exception_handler
@@ -27,6 +29,8 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None]:
 app = FastAPI(title=settings.app_name, version="0.1.0", lifespan=lifespan)
 app.middleware("http")(request_logging_middleware)
 app.add_exception_handler(Exception, unhandled_exception_handler)
+app.include_router(usage_router, prefix="/v1")
+add_pagination(app)
 
 
 @app.get("/healthcheck", tags=["health"])

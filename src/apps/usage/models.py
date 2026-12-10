@@ -42,7 +42,9 @@ class UsageEvent(SQLModel, table=True):
     __tablename__ = "usage_events"
     __table_args__ = (
         CheckConstraint("quantity >= 0", name="ck_usage_events_quantity_non_negative"),
-        Index("ix_usage_events_metric_occurred_at", "metric", "occurred_at"),
+        # (occurred_at, id) pairs back GET /v1/events keyset paging, newest first.
+        Index("ix_usage_events_occurred_at_id", "occurred_at", "id"),
+        Index("ix_usage_events_metric_occurred_at_id", "metric", "occurred_at", "id"),
         Index(
             "ix_usage_events_metric_subject_occurred_at",
             "metric",
