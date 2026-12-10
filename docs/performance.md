@@ -1,0 +1,154 @@
+# Performance log
+
+Every optimisation is measured the same way, so runs can be compared directly.
+Newest run at the bottom.
+
+## How it is measured
+
+`make capacity profile=<name>` starts at 25 simulated users and doubles them
+every 60 seconds (25, 50, 100, ... 3,200). Each step is judged only on the
+requests made during that step. The run stops at the first step that misses a
+target, so **the last passing step is the maximum load** for that profile.
+
+Before each run: `make db-restore` (the same 50M-event snapshot every time).
+
+### Targets
+
+A step fails if any of these is missed.
+
+| | Target |
+|---|---|
+| Read p95 | ≤ 100 ms |
+| Write p95 (one request of 96 events) | ≤ 200 ms |
+| Errors | ≤ 0.1% |
+
+The brief gives no throughput numbers, so the throughput goals below come from
+an assumed peak: 10,000 concurrent calls, each reporting 6 metrics every 10 s,
+and 100 dashboards open at once.
+
+| | Goal | Calculation |
+|---|---|---|
+| Writes | 6,000 events/s | 10,000 calls × 6 events ÷ 10 s |
+| Reads | 400 req/s | 100 dashboards × 4 charts ÷ 10 s, × 10 for other API readers |
+
+### Profiles
+
+| Profile | Who sends traffic | Question it answers |
+|---|---|---|
+| `normal` (default) | 1 writer for every 3 readers; random tenants; 30-day and 7-day dashboard queries | How much everyday traffic? |
+| `read-heavy` | 1 writer for every 3 readers; readers all query the biggest tenant (10.8M events) over 90 days: total, per hour (2,160 buckets), per agent per day (~4,500 buckets) | How many expensive reads? |
+| `write-heavy` | Writers only | How many events/s can we store? |
+
+Writers send whole calls: 16 calls × 6 metrics = 96 events per request. Users
+wait 0.1–0.5 s between requests.
+
+### Stress test
+
+`make stress` sends all three kinds of traffic at once (writers, everyday
+readers and heavy readers, 2 : 2 : 1) and adds users every 60 seconds (25, 50,
+100, 150, 200, 300, 400, 600) without judging any step. It stops when
+throughput has been below its best for two steps in a row, when more than 5%
+of requests fail, or after 600 users. Each step records requests/s, events/s,
+p50 / p95 / p99 for each kind of traffic, and the cores the API and database
+used, so **the peak is the most the whole system handles, and the cores show
+what limits it**.
+
+### Hardware
+
+Every run uses the same fixed container sizes, set in `docker-compose.yml`, so
+numbers mean "on this size of server" rather than "on the author's laptop":
+
+| Container | CPU | RAM |
+|---|---|---|
+| Postgres 18 | 4 cores | 8 GB |
+| API | 2 cores | 2 GB |
+| Locust (load generator) | not limited | not limited |
+
+The host is WSL2 with 12 CPUs and 15 GB RAM; Locust runs there with 4
+processes.
+
+### Data
+
+`make seed`: 50,000,004 events, 100 tenants, last 90 days, 21 GB.
+Tenant sizes are skewed: the biggest has 10.8M events and 50 agents, the
+smallest 169k events and 3 agents.
+
+<!-- generated:start -->
+<!-- Written by `make perf-report`; edit docs/perf/ instead. -->
+
+## Summary
+
+Max load that meets every target, per run (higher is better).
+
+| Run | `normal` | `read-heavy` | `write-heavy` | `stress` peak |
+|---|---|---|---|---|
+| Run 1: 1 worker | 50 users, 157 req/s | fails at 25 users | 25 users, 7,203 events/s | 66 req/s at 50 users |
+
+## Charts
+
+Each color is a run; hatched bars missed a target. Top: throughput. Bottom: p95 latency against its target (log scale).
+
+![normal](perf/normal.png)
+
+![read-heavy](perf/read-heavy.png)
+
+![write-heavy](perf/write-heavy.png)
+
+![stress](perf/stress.png)
+
+## Run 1: 1 worker
+
+**Change:** none, the baseline. API in dev mode: one uvicorn worker with
+`--reload`. Postgres with default settings (`shared_buffers`
+128 MB, `work_mem` 4 MB). Indexes from the migrations; no rollups, no
+partitioning.
+
+### `normal`
+
+| Users | Req/s | Events/s | Read p95 | Write p95 | Errors | Result |
+|---|---|---|---|---|---|---|
+| 25 | 79 | 1,794 | 16 ms | 23 ms | 0% | PASS |
+| **50** | **157** | 3,800 | 41 ms | 53 ms | 0% | **PASS (max)** |
+| 100 | 258 | 6,229 | 170 ms | 160 ms | 0% | FAIL: read p95 |
+
+### `read-heavy`
+
+| Users | Req/s | Events/s | Read p95 | Write p95 | Errors | Result |
+|---|---|---|---|---|---|---|
+| 25 | 8 | 422 | 8,100 ms | 1,700 ms | 0% | FAIL: read p95, write p95 |
+
+### `write-heavy`
+
+| Users | Req/s | Events/s | Read p95 | Write p95 | Errors | Result |
+|---|---|---|---|---|---|---|
+| **25** | 75 | **7,203** | — | 58 ms | 0% | **PASS (max)** |
+| 50 | 106 | 10,123 | — | 270 ms | 0% | FAIL: write p95 |
+
+### `stress`
+
+| Users | Req/s | Events/s | Writes p50 / p95 / p99 | Everyday reads p50 / p95 / p99 | Heavy reads p50 / p95 / p99 | Errors | API cores (of 2) | DB cores (of 4) |
+|---|---|---|---|---|---|---|---|---|
+| 25 | 63 | 2,851 | 27 ms / 110 ms / 180 ms | 24 ms / 140 ms / 460 ms | 530 ms / 1.9 s / 2.0 s | 0% | 0.5 | 3.8 |
+| **50** | **66** (peak) | 3,011 | 320 ms / 560 ms / 720 ms | 320 ms / 600 ms / 1.0 s | 1.7 s / 4.4 s / 4.7 s | 0% | 0.6 | 4.0 |
+| 100 | 36 | 1,530 | 2.1 s / 3.7 s / 4.6 s | 2.1 s / 3.8 s / 4.8 s | 4.2 s / 8.1 s / 9.1 s | 0% | 0.3 | 4.0 |
+| 150 | 28 | 1,162 | 4.5 s / 5.4 s / 8.7 s | 4.5 s / 5.5 s / 7.9 s | 6.4 s / 11.0 s / 11.0 s | 0% | 0.3 | 4.0 |
+
+**What this shows:**
+
+- **Everyday traffic:** 50 users pass at 157 req/s (read p95 41 ms); 100
+  users miss the target (p95 170 ms).
+- **Heavy reads fail at the first step:** 8 req/s at 25 users, read p95
+  8.1 s. Every 90-day query adds up millions of raw events.
+- **Writes:** 25 writers pass at 7,203 events/s; 50 writers push 10,123
+  events/s but p95 rises to 270 ms.
+- **All traffic at once peaks at 66 req/s** (50 users). The database uses all
+  4 cores from the first step; adding users only slows everything (36 req/s
+  at 100 users, heavy reads p95 8.1 s).
+
+**Still to improve:**
+
+- One API process uses at most one of its two cores, so requests queue
+  in the API.
+- Heavy reads re-add raw events on every request and fill the database.
+
+<!-- generated:end -->

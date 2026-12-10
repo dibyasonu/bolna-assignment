@@ -22,8 +22,10 @@ make test       # pytest against a throwaway Postgres database, inside compose
 make lint       # ruff, ty, hygiene hooks
 make revision m="add events table"   # autogenerate a migration
 make seed       # WIPE data, load 100 tenants + 50M events (about 6 min)
+make db-snapshot   # save the seeded database to .seed/db.tar.zst (3.5 GB, 16 s)
+make db-restore    # put that snapshot back (about 45 s) instead of re-seeding
 make loadtest   # live Locust UI on http://localhost:8089; host=<url> to target prod
-make loadtest time=2m   # headless run with a summary table (used for the log below)
+make capacity   # step load until a target is missed; profile=read-heavy|write-heavy
 ```
 
 ## Layout
@@ -37,3 +39,7 @@ alembic/       migrations
 scripts/       seed.py (bulk data), loadtest/locustfile.py (Locust)
 tests/
 ```
+
+## Performance
+
+Load-test method, targets and every measured run: [docs/performance.md](docs/performance.md).
