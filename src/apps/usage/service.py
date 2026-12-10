@@ -1,6 +1,7 @@
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from fastapi import HTTPException, status
 from sqlalchemy import BigInteger, Table, and_, func, literal, or_, union_all
 from sqlalchemy.dialects.postgresql import insert
 from sqlmodel import col, select
@@ -9,6 +10,8 @@ from sqlmodel.sql.expression import SelectOfScalar
 
 from src.apps.usage.models import UsageEvent, usage_daily, usage_hourly
 from src.apps.usage.schemas import (
+    MAX_BUCKETS,
+    TOO_MANY_BUCKETS,
     EventIn,
     EventsFilter,
     Granularity,
@@ -50,10 +53,6 @@ def events_query(tenant_id: int, filters: EventsFilter) -> SelectOfScalar[UsageE
     return stmt.order_by(col(UsageEvent.occurred_at).desc(), col(UsageEvent.id).desc())
 
 
-HOUR = timedelta(hours=1)
-DAY = timedelta(days=1)
-
-
 def _whole(
     start: datetime, end: datetime, step: timedelta
 ) -> tuple[datetime, datetime] | None:
@@ -79,56 +78,70 @@ def _rollup_rows(
     return stmt
 
 
+def _raw_rows(
+    tenant_id: int, query: UsageQuery, spans: list[tuple[datetime, datetime]]
+) -> Any:
+    e = UsageEvent
+    occurred = col(e.occurred_at)
+    stmt = select(
+        occurred.label("ts"),
+        getattr(e, query.group_by.value if query.group_by else "subject").label("grp"),
+        col(e.quantity).label("total"),
+        literal(1, BigInteger).label("count"),
+    ).where(
+        e.tenant_id == tenant_id,
+        e.metric == query.metric,
+        or_(*(and_(occurred >= start, occurred < end) for start, end in spans)),
+    )
+    if query.subject is not None:
+        stmt = stmt.where(e.subject == query.subject)
+    if query.call_id is not None:
+        stmt = stmt.where(e.call_id == query.call_id)
+    if query.group_by == GroupBy.CALL_ID:
+        # Events outside any call have no per-call total.
+        stmt = stmt.where(col(e.call_id).is_not(None))
+        if query.cursor is not None:
+            stmt = stmt.where(col(e.call_id) > query.cursor)
+    return stmt
+
+
 async def aggregate_usage(
     session: AsyncSession, tenant_id: int, query: UsageQuery
 ) -> UsageOut:
     """Sum one of the tenant's metrics over [from, to), optionally bucketed/grouped.
 
-    The range is cut into the coarsest pre-summed pieces that fit: whole days
-    from usage_daily (unless the buckets are hours), whole hours left at the
-    edges from usage_hourly, and the leftover minutes from raw events. Anything
-    filtered or grouped by call_id (not kept pre-summed) reads raw events only.
+    The range is read from the coarsest pre-summed source that fits: whole
+    days from usage_daily, edge hours from usage_hourly, edge minutes from raw
+    events. Anything filtered or grouped by call_id reads raw events only.
     """
-    e = UsageEvent
-    occurred = col(e.occurred_at)
-    by_call = query.call_id is not None or query.group_by == GroupBy.CALL_ID
-    rollups = [] if by_call else [(usage_hourly, HOUR)]
-    if rollups and query.granularity != Granularity.HOUR:
-        rollups.insert(0, (usage_daily, DAY))
-
+    start, end = query.from_, query.to
     pieces: list[Any] = []
-    left = [(query.from_, query.to)]  # still to cover, after each rollup
-    for table, step in rollups:
-        rest = []
-        for start, end in left:
-            whole = _whole(start, end, step)
-            if whole is None:
-                rest.append((start, end))
-                continue
-            pieces.append(_rollup_rows(table, tenant_id, query, *whole))
-            rest += [r for r in ((start, whole[0]), (whole[1], end)) if r[0] < r[1]]
-        left = rest
-
-    if left:
-        raw = select(
-            occurred.label("ts"),
-            getattr(e, query.group_by.value if query.group_by else "subject").label(
-                "grp"
-            ),
-            col(e.quantity).label("total"),
-            literal(1, BigInteger).label("count"),
-        ).where(
-            e.tenant_id == tenant_id,
-            e.metric == query.metric,
-            or_(*(and_(occurred >= start, occurred < end) for start, end in left)),
-        )
-        if query.subject is not None:
-            raw = raw.where(e.subject == query.subject)
-        if query.call_id is not None:
-            raw = raw.where(e.call_id == query.call_id)
-        pieces.append(raw)
-    rows = pieces[0] if len(pieces) == 1 else union_all(*pieces)
-    u = rows.subquery()
+    raw_spans = [(start, end)]
+    # Calls are not kept pre-summed.
+    by_call = query.call_id is not None or query.group_by == GroupBy.CALL_ID
+    hours = None if by_call else _whole(start, end, timedelta(hours=1))
+    if hours:
+        # 1. Whole hours come pre-summed; only the edge minutes stay raw.
+        h0, h1 = hours
+        raw_spans = [(start, h0), (h1, end)]
+        hourly_spans = [(h0, h1)]
+        # 2. Whole days inside them come from usage_daily (unless the buckets
+        #    are hours, which daily rows cannot split).
+        days = _whole(h0, h1, timedelta(days=1))
+        if days and query.granularity != Granularity.HOUR:
+            d0, d1 = days
+            pieces.append(_rollup_rows(usage_daily, tenant_id, query, d0, d1))
+            hourly_spans = [(h0, d0), (d1, h1)]
+        pieces += [
+            _rollup_rows(usage_hourly, tenant_id, query, a, b)
+            for a, b in hourly_spans
+            if a < b
+        ]
+    # 3. Whatever is left comes from raw events.
+    raw_spans = [(a, b) for a, b in raw_spans if a < b]
+    if raw_spans:
+        pieces.append(_raw_rows(tenant_id, query, raw_spans))
+    u = union_all(*pieces).subquery()
 
     keys: list[Any] = []
     if query.granularity is not None:
@@ -147,12 +160,21 @@ async def aggregate_usage(
         .group_by(*keys)
         .order_by(*keys)
     )
-
-    result = (await session.exec(stmt)).mappings().all()
+    paged = query.group_by == GroupBy.CALL_ID
+    limit = query.size if paged else MAX_BUCKETS
+    result = (await session.exec(stmt.limit(limit + 1))).mappings().all()
+    next_page = None
+    if len(result) > limit:
+        if not paged:
+            # Agent counts are only known after the query runs.
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, TOO_MANY_BUCKETS)
+        result = result[:limit]
+        next_page = result[-1]["group"]
     return UsageOut(
         metric=query.metric,
         unit=query.metric.unit,
         granularity=query.granularity,
         group_by=query.group_by,
         buckets=[UsageBucket.model_validate(dict(row)) for row in result],
+        next_page=next_page,
     )

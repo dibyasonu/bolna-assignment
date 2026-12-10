@@ -44,5 +44,10 @@ async def get_usage(
     tenant_id: CurrentTenantDep,
     session: DbSessionDep,
 ) -> UsageOut:
-    """Your total of one metric over [from, to), optionally per hour/day/month/group."""
+    """Your total of one metric over [from, to), optionally per hour/day/month/group.
+
+    At most 5000 buckets per response; larger answers are rejected with 422.
+    Per-call totals (group_by=call_id) come in pages of `size` calls, ordered
+    by call_id: pass `next_page` back as `cursor` for more.
+    """
     return await service.aggregate_usage(session, tenant_id, query)

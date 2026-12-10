@@ -99,6 +99,16 @@ class GroupBy(StrEnum):
     CALL_ID = "call_id"
 
 
+# Most buckets one /v1/usage response may hold, so one request cannot make the
+# database sum and the API return millions of rows (e.g. group_by=call_id).
+MAX_BUCKETS = 5000
+
+TOO_MANY_BUCKETS = (
+    f"More than {MAX_BUCKETS} buckets: shorten the range, use a coarser "
+    "granularity, or filter by subject or call_id"
+)
+
+
 class UsageQuery(BaseModel):
     """Which usage to aggregate: one metric over [from, to)."""
 
@@ -109,11 +119,18 @@ class UsageQuery(BaseModel):
     group_by: GroupBy | None = None
     subject: str | None = None
     call_id: str | None = None
+    # Per-call totals (group_by=call_id) grow with traffic, so they come in
+    # pages ordered by call_id: pass a response's next_page back as cursor.
+    cursor: str | None = Field(None, description="group_by=call_id: next_page")
+    size: int = Field(100, ge=1, le=1000, description="group_by=call_id: page size")
 
     @model_validator(mode="after")
     def _range_is_forward(self) -> Self:
         if self.from_ >= self.to:
             msg = "'from' must be before 'to'"
+            raise ValueError(msg)
+        if self.group_by == GroupBy.CALL_ID and self.granularity is not None:
+            msg = "group_by=call_id gives one total per call; drop granularity"
             raise ValueError(msg)
         return self
 
@@ -135,3 +152,5 @@ class UsageOut(BaseModel):
     granularity: Granularity | None
     group_by: GroupBy | None
     buckets: list[UsageBucket]
+    # group_by=call_id only: the cursor for the next page, None on the last.
+    next_page: str | None = None

@@ -84,6 +84,7 @@ async def test_usage_total_series_and_grouping(client: AsyncClient) -> None:
         "granularity": None,
         "group_by": None,
         "buckets": [{"start": None, "group": None, "total": "100.500000", "count": 3}],
+        "next_page": None,
     }
 
     per_day = await client.get(
@@ -146,9 +147,7 @@ async def test_usage_window_cutting_through_hours(client: AsyncClient) -> None:
         ("2026-12-01T12:00:00Z", "8.000000"),
     ]
 
-    by_call = await client.get(
-        "/v1/usage", params=window | {"group_by": "call_id", "granularity": "day"}
-    )
+    by_call = await client.get("/v1/usage", params=window | {"group_by": "call_id"})
     assert [(b["group"], b["total"]) for b in by_call.json()["buckets"]] == [
         ("call_1", "14.000000")
     ]
@@ -197,6 +196,59 @@ async def test_usage_window_spanning_days(client: AsyncClient) -> None:
         "8.000000",
         "16.000000",
     ]
+
+
+async def test_usage_rejects_too_many_groups(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """More buckets than the cap is a 422."""
+    monkeypatch.setattr("src.apps.usage.service.MAX_BUCKETS", 2)
+    await _ingest(client, *(_event(f"e{i}", subject=f"agent:{i}") for i in range(3)))
+    window = {
+        "metric": "call_seconds",
+        "from": "2026-12-01T00:00:00Z",
+        "to": "2026-12-02T00:00:00Z",
+    }
+
+    response = await client.get("/v1/usage", params=window | {"group_by": "subject"})
+    assert response.status_code == 422, response.text
+
+
+async def test_usage_per_call_pages_by_call_id(client: AsyncClient) -> None:
+    """Per-call totals come in pages; each call is summed over all its events."""
+    await _ingest(
+        client,
+        _event("a1", call_id="call_a", quantity="1"),
+        _event("a2", call_id="call_a", quantity="2"),  # same call, summed
+        _event("b", call_id="call_b", quantity="4"),
+        _event("c", call_id="call_c", quantity="8"),
+        _event("none", call_id=None, quantity="16"),  # not part of a call
+    )
+    params = {
+        "metric": "call_seconds",
+        "from": "2026-12-01T00:00:00Z",
+        "to": "2026-12-02T00:00:00Z",
+        "group_by": "call_id",
+        "size": "2",
+    }
+
+    first = (await client.get("/v1/usage", params=params)).json()
+    assert [(b["group"], b["total"]) for b in first["buckets"]] == [
+        ("call_a", "3.000000"),
+        ("call_b", "4.000000"),
+    ]
+    assert first["next_page"] == "call_b"
+
+    last = (
+        await client.get("/v1/usage", params=params | {"cursor": first["next_page"]})
+    ).json()
+    assert [(b["group"], b["total"]) for b in last["buckets"]] == [
+        ("call_c", "8.000000")
+    ]
+    assert last["next_page"] is None
+
+    series = await client.get("/v1/usage", params=params | {"granularity": "day"})
+    assert series.status_code == 422
 
 
 async def test_retry_with_same_time_is_a_duplicate(client: AsyncClient) -> None:
