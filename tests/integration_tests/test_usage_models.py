@@ -11,6 +11,7 @@ from src.apps.usage.models import Metric, Unit, UsageEvent
 
 def _event(event_id: str = "evt-1") -> UsageEvent:
     return UsageEvent(
+        tenant_id=1,
         event_id=event_id,
         metric=Metric.LLM_INPUT_TOKENS,
         quantity=Decimal("1840"),

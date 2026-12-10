@@ -9,6 +9,8 @@ class Settings(BaseSettings):
     app_name: str = "Usage Events Service"
     app_env: str = "development"
     log_level: str = "INFO"
+    # Bearer token for /v1/admin; only the platform operator has it.
+    admin_api_key: SecretStr
 
     # Same variables the Postgres container reads. docker compose sets
     # POSTGRES_HOST=db for the app containers; on the host it's localhost.

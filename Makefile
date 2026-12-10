@@ -8,10 +8,12 @@ install: ## Install deps and git hooks
 	uv sync
 	uv run pre-commit install
 
-# Created once from the template, with a random Postgres password. Never committed.
+# Created once from the template, with random secrets. Never committed.
 .env:
-	sed "s/^POSTGRES_PASSWORD=.*/POSTGRES_PASSWORD=$$(openssl rand -hex 16)/" .env.example > .env
-	@echo "Created .env with a random POSTGRES_PASSWORD"
+	sed -e "s/^POSTGRES_PASSWORD=.*/POSTGRES_PASSWORD=$$(openssl rand -hex 16)/" \
+	    -e "s/^ADMIN_API_KEY=.*/ADMIN_API_KEY=$$(openssl rand -hex 32)/" \
+	    .env.example > .env
+	@echo "Created .env with a random POSTGRES_PASSWORD and ADMIN_API_KEY"
 
 up: .env ## Start Postgres, run migrations, start the API (http://localhost:8000/docs)
 	docker compose up --build

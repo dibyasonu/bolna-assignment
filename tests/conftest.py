@@ -7,10 +7,10 @@ from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 from sqlmodel import SQLModel
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-import src.apps.usage.models  # noqa: F401  (registers tables for create_all)
+from src.apps.tenants.service import create_tenant
 from src.core.config import settings
 from src.core.database import get_session
-from src.main import app
+from src.main import app  # importing the app registers every table for create_all
 
 # Tests run against a throwaway `<db>_test` database next to the dev one.
 _app_url = settings.database_url
@@ -79,3 +79,21 @@ async def client(db_session: AsyncSession) -> AsyncGenerator[AsyncClient, None]:
     ) as ac:
         yield ac
     app.dependency_overrides.clear()
+
+
+@pytest.fixture
+def admin_headers() -> dict[str, str]:
+    """Authorization header carrying the platform admin token."""
+    return {"Authorization": f"Bearer {settings.admin_api_key.get_secret_value()}"}
+
+
+async def make_tenant_headers(session: AsyncSession, name: str) -> dict[str, str]:
+    """Create a tenant and return an Authorization header with its API key."""
+    created = await create_tenant(session, name)
+    return {"Authorization": f"Bearer {created.api_key.key}"}
+
+
+@pytest.fixture
+async def tenant_headers(db_session: AsyncSession) -> dict[str, str]:
+    """Authorization header for a fresh tenant."""
+    return await make_tenant_headers(db_session, "acme")

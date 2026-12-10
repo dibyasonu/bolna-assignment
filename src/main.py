@@ -7,6 +7,7 @@ from loguru import logger
 from sqlalchemy import literal
 from sqlmodel import select
 
+from src.apps.tenants.router import router as tenants_router
 from src.apps.usage.router import router as usage_router
 from src.core.config import settings
 from src.core.database import DbSessionDep, engine
@@ -30,6 +31,7 @@ app = FastAPI(title=settings.app_name, version="0.1.0", lifespan=lifespan)
 app.middleware("http")(request_logging_middleware)
 app.add_exception_handler(Exception, unhandled_exception_handler)
 app.include_router(usage_router, prefix="/v1")
+app.include_router(tenants_router, prefix="/v1/admin")
 add_pagination(app)
 
 

@@ -1,10 +1,18 @@
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+import pytest
 from httpx import AsyncClient
 
 DAY1 = datetime(2026, 12, 1, 10, 0, tzinfo=UTC)
 DAY2 = DAY1 + timedelta(days=1)
+
+
+@pytest.fixture
+def client(client: AsyncClient, tenant_headers: dict[str, str]) -> AsyncClient:
+    """Every request in this module is made as one tenant."""
+    client.headers.update(tenant_headers)
+    return client
 
 
 def _event(event_id: str, **overrides: Any) -> dict[str, Any]:

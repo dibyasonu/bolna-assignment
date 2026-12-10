@@ -17,21 +17,23 @@ from src.apps.usage.schemas import (
 )
 
 
-async def ingest_events(session: AsyncSession, events: list[EventIn]) -> IngestResult:
-    """Insert a batch in one statement; events whose event_id exists are skipped."""
+async def ingest_events(
+    session: AsyncSession, tenant_id: int, events: list[EventIn]
+) -> IngestResult:
+    """Insert a batch in one statement; event_ids already sent are skipped."""
     stmt = (
         insert(UsageEvent)
-        .values([event.model_dump() for event in events])
-        .on_conflict_do_nothing(index_elements=["event_id"])
+        .values([event.model_dump() | {"tenant_id": tenant_id} for event in events])
+        .on_conflict_do_nothing(index_elements=["tenant_id", "event_id"])
         .returning(col(UsageEvent.id))
     )
     accepted = len((await session.exec(stmt)).all())
     return IngestResult(accepted=accepted, duplicates=len(events) - accepted)
 
 
-def events_query(filters: EventsFilter) -> SelectOfScalar[UsageEvent]:
-    """Raw events matching the filters, newest first (keyset paging order)."""
-    stmt = select(UsageEvent)
+def events_query(tenant_id: int, filters: EventsFilter) -> SelectOfScalar[UsageEvent]:
+    """The tenant's raw events matching the filters, newest first (keyset order)."""
+    stmt = select(UsageEvent).where(UsageEvent.tenant_id == tenant_id)
     if filters.metric is not None:
         stmt = stmt.where(UsageEvent.metric == filters.metric)
     if filters.subject is not None:
@@ -45,8 +47,10 @@ def events_query(filters: EventsFilter) -> SelectOfScalar[UsageEvent]:
     return stmt.order_by(col(UsageEvent.occurred_at).desc(), col(UsageEvent.id).desc())
 
 
-async def aggregate_usage(session: AsyncSession, query: UsageQuery) -> UsageOut:
-    """Sum one metric over [from, to), optionally bucketed by time and/or grouped."""
+async def aggregate_usage(
+    session: AsyncSession, tenant_id: int, query: UsageQuery
+) -> UsageOut:
+    """Sum one of the tenant's metrics over [from, to), optionally bucketed/grouped."""
     keys: list[Any] = []
     if query.granularity is not None:
         # Buckets are cut in UTC regardless of the session time zone.
@@ -65,6 +69,7 @@ async def aggregate_usage(session: AsyncSession, query: UsageQuery) -> UsageOut:
             func.count().label("count"),
         )
         .where(
+            UsageEvent.tenant_id == tenant_id,
             UsageEvent.metric == query.metric,
             UsageEvent.occurred_at >= query.from_,
             UsageEvent.occurred_at < query.to,

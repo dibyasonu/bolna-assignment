@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from sqlmodel import SQLModel
 
 # Import each app's models module so its tables land in SQLModel.metadata.
+import src.apps.tenants.models
 import src.apps.usage.models  # noqa: F401
 from alembic import context
 from src.core.config import settings

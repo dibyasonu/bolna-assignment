@@ -1,8 +1,9 @@
 from typing import Annotated
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Depends, Query
 from fastapi_pagination.ext.sqlmodel import apaginate
 
+from src.apps.tenants.dependencies import CurrentTenantDep, current_tenant_id
 from src.apps.usage import service
 from src.apps.usage.schemas import (
     EventsBatchIn,
@@ -14,26 +15,34 @@ from src.apps.usage.schemas import (
 )
 from src.core.database import DbSessionDep
 
-router = APIRouter(tags=["usage"])
+# Router-level check: every route needs a valid tenant key, even one that forgets
+# the CurrentTenantDep parameter. FastAPI caches it, so it is still one lookup.
+router = APIRouter(tags=["usage"], dependencies=[Depends(current_tenant_id)])
 
 
 @router.post("/events")
-async def ingest_events(batch: EventsBatchIn, session: DbSessionDep) -> IngestResult:
+async def ingest_events(
+    batch: EventsBatchIn, tenant_id: CurrentTenantDep, session: DbSessionDep
+) -> IngestResult:
     """Record up to 1000 events. Re-sent event_ids are counted as duplicates."""
-    return await service.ingest_events(session, batch.events)
+    return await service.ingest_events(session, tenant_id, batch.events)
 
 
 @router.get("/events")
 async def list_events(
-    filters: Annotated[EventsFilter, Query()], session: DbSessionDep
+    filters: Annotated[EventsFilter, Query()],
+    tenant_id: CurrentTenantDep,
+    session: DbSessionDep,
 ) -> EventsPage:
-    """Raw events, newest first. Pass `next_page` back as `cursor` for more."""
-    return await apaginate(session, service.events_query(filters))
+    """Your raw events, newest first. Pass `next_page` back as `cursor` for more."""
+    return await apaginate(session, service.events_query(tenant_id, filters))
 
 
 @router.get("/usage")
 async def get_usage(
-    query: Annotated[UsageQuery, Query()], session: DbSessionDep
+    query: Annotated[UsageQuery, Query()],
+    tenant_id: CurrentTenantDep,
+    session: DbSessionDep,
 ) -> UsageOut:
-    """Total of one metric over [from, to), optionally per hour/day/month or group."""
-    return await service.aggregate_usage(session, query)
+    """Your total of one metric over [from, to), optionally per hour/day/month/group."""
+    return await service.aggregate_usage(session, tenant_id, query)
