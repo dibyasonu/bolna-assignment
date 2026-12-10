@@ -158,7 +158,7 @@ async def _build_secondary_indexes(conn: AsyncConnection) -> None:
 
 
 async def _schedule_refresh(conn: AsyncConnection, *, enabled: bool) -> None:
-    """Pause or resume usage_hourly's refresh job.
+    """Pause or resume the rollups' refresh jobs.
 
     Paused during the load: it would re-sum hours while millions of rows are
     still arriving. The full refresh at the end covers everything.
@@ -222,13 +222,15 @@ async def seed(tenants: int, events: int) -> None:
         await conn.execution_options(isolation_level="AUTOCOMMIT")
         # Fresh statistics for the planner, and a visibility map for index-only scans.
         await conn.execute(text("VACUUM ANALYZE usage_events"))
-        # Fill usage_hourly for all loaded history; afterwards its refresh
-        # policy only re-sums hours that change.
-        logger.info("Refreshing usage_hourly")
-        await conn.execute(
-            text("CALL refresh_continuous_aggregate('usage_hourly', NULL, NULL)")
-        )
-        await conn.execute(text("ANALYZE usage_hourly"))
+        # Fill the rollups for all loaded history; afterwards their refresh
+        # policies only re-sum hours and days that change.
+        # Hourly first: usage_daily is summed from it.
+        for rollup in ("usage_hourly", "usage_daily"):
+            logger.info("Refreshing {}", rollup)
+            await conn.execute(
+                text(f"CALL refresh_continuous_aggregate('{rollup}', NULL, NULL)")
+            )
+            await conn.execute(text(f"ANALYZE {rollup}"))
 
     await engine.dispose()
     logger.info("Seed done in {:.0f}s", time.perf_counter() - started)

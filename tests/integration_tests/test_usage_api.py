@@ -154,6 +154,51 @@ async def test_usage_window_cutting_through_hours(client: AsyncClient) -> None:
     ]
 
 
+async def test_usage_window_spanning_days(client: AsyncClient) -> None:
+    """Whole days, edge hours and edge minutes each come from their own source."""
+    start = DAY1.replace(hour=22, minute=30)  # Dec 1 22:30
+    end = start + timedelta(days=1, hours=2, minutes=45)  # Dec 3 01:15
+    at = [
+        ("raw_head", "1", start + timedelta(minutes=10)),  # Dec 1 22:40
+        ("hour_head", "2", start + timedelta(minutes=50)),  # Dec 1 23:20
+        ("whole_day", "4", start + timedelta(hours=14)),  # Dec 2 12:30
+        ("hour_tail", "8", end - timedelta(minutes=50)),  # Dec 3 00:25
+        ("raw_tail", "16", end - timedelta(minutes=5)),  # Dec 3 01:10
+        ("before", "32", start - timedelta(minutes=1)),
+        ("after", "64", end),  # 'to' is exclusive
+    ]
+    await _ingest(
+        client,
+        *(_event(i, quantity=q, occurred_at=t.isoformat()) for i, q, t in at),
+    )
+    window = {
+        "metric": "call_seconds",
+        "from": start.isoformat(),
+        "to": end.isoformat(),
+    }
+
+    total = await client.get("/v1/usage", params=window)
+    assert total.json()["buckets"] == [
+        {"start": None, "group": None, "total": "31.000000", "count": 5}
+    ]
+
+    per_day = await client.get("/v1/usage", params=window | {"granularity": "day"})
+    assert [(b["start"], b["total"]) for b in per_day.json()["buckets"]] == [
+        ("2026-12-01T00:00:00Z", "3.000000"),
+        ("2026-12-02T00:00:00Z", "4.000000"),
+        ("2026-12-03T00:00:00Z", "24.000000"),
+    ]
+
+    per_hour = await client.get("/v1/usage", params=window | {"granularity": "hour"})
+    assert [b["total"] for b in per_hour.json()["buckets"]] == [
+        "1.000000",
+        "2.000000",
+        "4.000000",
+        "8.000000",
+        "16.000000",
+    ]
+
+
 async def test_retry_with_same_time_is_a_duplicate(client: AsyncClient) -> None:
     """Dedupe key includes occurred_at: a retried event (sent as-is) is skipped."""
     first = await _ingest(client, _event("x"))

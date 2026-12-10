@@ -1,16 +1,17 @@
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import BigInteger, and_, func, literal, or_, union_all
+from sqlalchemy import BigInteger, Table, and_, func, literal, or_, union_all
 from sqlalchemy.dialects.postgresql import insert
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 from sqlmodel.sql.expression import SelectOfScalar
 
-from src.apps.usage.models import UsageEvent, usage_hourly
+from src.apps.usage.models import UsageEvent, usage_daily, usage_hourly
 from src.apps.usage.schemas import (
     EventIn,
     EventsFilter,
+    Granularity,
     GroupBy,
     IngestResult,
     UsageBucket,
@@ -49,13 +50,33 @@ def events_query(tenant_id: int, filters: EventsFilter) -> SelectOfScalar[UsageE
     return stmt.order_by(col(UsageEvent.occurred_at).desc(), col(UsageEvent.id).desc())
 
 
-def _whole_hours(start: datetime, end: datetime) -> tuple[datetime, datetime] | None:
-    """The whole UTC hours inside [start, end), or None if there are none."""
-    first = start.astimezone(UTC).replace(minute=0, second=0, microsecond=0)
-    if first < start:
-        first += timedelta(hours=1)
-    last = end.astimezone(UTC).replace(minute=0, second=0, microsecond=0)
+HOUR = timedelta(hours=1)
+DAY = timedelta(days=1)
+
+
+def _whole(
+    start: datetime, end: datetime, step: timedelta
+) -> tuple[datetime, datetime] | None:
+    """The whole UTC hours or days inside [start, end), or None if there are none."""
+    size = step.total_seconds()
+    last = datetime.fromtimestamp(end.timestamp() // size * size, UTC)
+    first = datetime.fromtimestamp(-(-start.timestamp() // size) * size, UTC)
     return (first, last) if first < last else None
+
+
+def _rollup_rows(
+    table: Table, tenant_id: int, query: UsageQuery, first: datetime, last: datetime
+) -> Any:
+    c = table.c
+    stmt = select(c.bucket.label("ts"), c.subject.label("grp"), c.total, c.count).where(
+        c.tenant_id == tenant_id,
+        c.metric == query.metric.value,
+        c.bucket >= first,
+        c.bucket < last,
+    )
+    if query.subject is not None:
+        stmt = stmt.where(c.subject == query.subject)
+    return stmt
 
 
 async def aggregate_usage(
@@ -63,48 +84,50 @@ async def aggregate_usage(
 ) -> UsageOut:
     """Sum one of the tenant's metrics over [from, to), optionally bucketed/grouped.
 
-    Whole hours are read from usage_hourly (pre-summed by TimescaleDB); the
-    partial hours at either edge, and anything filtered or grouped by call_id
-    (not kept in usage_hourly), come from raw events.
+    The range is cut into the coarsest pre-summed pieces that fit: whole days
+    from usage_daily (unless the buckets are hours), whole hours left at the
+    edges from usage_hourly, and the leftover minutes from raw events. Anything
+    filtered or grouped by call_id (not kept pre-summed) reads raw events only.
     """
     e = UsageEvent
     occurred = col(e.occurred_at)
     by_call = query.call_id is not None or query.group_by == GroupBy.CALL_ID
-    hours = None if by_call else _whole_hours(query.from_, query.to)
+    rollups = [] if by_call else [(usage_hourly, HOUR)]
+    if rollups and query.granularity != Granularity.HOUR:
+        rollups.insert(0, (usage_daily, DAY))
 
-    raw = select(
-        occurred.label("ts"),
-        getattr(e, query.group_by.value if query.group_by else "subject").label("grp"),
-        col(e.quantity).label("total"),
-        literal(1, BigInteger).label("count"),
-    ).where(e.tenant_id == tenant_id, e.metric == query.metric)
-    if query.subject is not None:
-        raw = raw.where(e.subject == query.subject)
-    if query.call_id is not None:
-        raw = raw.where(e.call_id == query.call_id)
+    pieces: list[Any] = []
+    left = [(query.from_, query.to)]  # still to cover, after each rollup
+    for table, step in rollups:
+        rest = []
+        for start, end in left:
+            whole = _whole(start, end, step)
+            if whole is None:
+                rest.append((start, end))
+                continue
+            pieces.append(_rollup_rows(table, tenant_id, query, *whole))
+            rest += [r for r in ((start, whole[0]), (whole[1], end)) if r[0] < r[1]]
+        left = rest
 
-    if hours is None:
-        rows = raw.where(occurred >= query.from_, occurred < query.to)
-    else:
-        first, last = hours
-        h = usage_hourly.c
-        hourly = select(
-            h.bucket.label("ts"), h.subject.label("grp"), h.total, h.count
+    if left:
+        raw = select(
+            occurred.label("ts"),
+            getattr(e, query.group_by.value if query.group_by else "subject").label(
+                "grp"
+            ),
+            col(e.quantity).label("total"),
+            literal(1, BigInteger).label("count"),
         ).where(
-            h.tenant_id == tenant_id,
-            h.metric == query.metric.value,
-            h.bucket >= first,
-            h.bucket < last,
+            e.tenant_id == tenant_id,
+            e.metric == query.metric,
+            or_(*(and_(occurred >= start, occurred < end) for start, end in left)),
         )
         if query.subject is not None:
-            hourly = hourly.where(h.subject == query.subject)
-        edges = raw.where(
-            or_(
-                and_(occurred >= query.from_, occurred < first),
-                and_(occurred >= last, occurred < query.to),
-            )
-        )
-        rows = union_all(hourly, edges)
+            raw = raw.where(e.subject == query.subject)
+        if query.call_id is not None:
+            raw = raw.where(e.call_id == query.call_id)
+        pieces.append(raw)
+    rows = pieces[0] if len(pieces) == 1 else union_all(*pieces)
     u = rows.subquery()
 
     keys: list[Any] = []

@@ -86,6 +86,7 @@ Max load that meets every target, per run (higher is better).
 | Run 2: 4 workers | 100 users, 309 req/s | fails at 25 users | 50 users, 14,778 events/s | 128 req/s at 100 users |
 | Run 3: Postgres tuning | 100 users, 313 req/s | fails at 25 users | 50 users, 14,717 events/s | 123 req/s at 100 users |
 | Run 4: TimescaleDB hourly totals | 50 users, 161 req/s | fails at 25 users | 50 users, 13,904 events/s | 155 req/s at 200 users |
+| Run 5: daily totals | 50 users, 160 req/s | 25 users, 73 req/s | 50 users, 14,486 events/s | 174 req/s at 300 users |
 
 ## Charts
 
@@ -334,5 +335,71 @@ Alone, the biggest tenant's 90-day queries drop from 0.12 / 0.63 / 0.78 s
 - 90-day charts per day still add up ~2,000 hourly rows per agent; the
   database fills its 4 cores again from 50 users.
 - The API's CPU caps writes at about 14,000–15,000 events/s since run 2.
+
+## Run 5: daily totals
+
+**Change:** a second continuous aggregate, `usage_daily`, sums `usage_hourly`
+per day (527k rows for 50M events). `/v1/usage` now cuts the range into whole
+days (from `usage_daily`), whole hours left at the edges (`usage_hourly`), and
+leftover minutes (raw events). Per-hour series skip the daily table. On the
+50M data every bucket matches raw sums exactly (total, per day, per agent per
+day, per month).
+
+Alone, the biggest tenant's 90-day queries drop from 0.06 / 0.07 / 0.08 s
+(total / per hour / per agent per day) to 0.008 / 0.07 / 0.03 s.
+
+### `normal`
+
+| Users | Req/s | Events/s | Read p95 | Write p95 | Errors | Result |
+|---|---|---|---|---|---|---|
+| 25 | 79 | 1,760 | 14 ms | 24 ms | 0% | PASS |
+| **50** | **160** | 3,886 | 16 ms | 25 ms | 0% | **PASS (max)** |
+| 100 | 258 | 5,958 | 230 ms | 260 ms | 0% | FAIL: read p95, write p95 |
+
+### `read-heavy`
+
+| Users | Req/s | Events/s | Read p95 | Write p95 | Errors | Result |
+|---|---|---|---|---|---|---|
+| **25** | **73** | 1,726 | 98 ms | 60 ms | 0% | **PASS (max)** |
+| 50 | 85 | 2,494 | 870 ms | 420 ms | 0% | FAIL: read p95, write p95 |
+
+### `write-heavy`
+
+| Users | Req/s | Events/s | Read p95 | Write p95 | Errors | Result |
+|---|---|---|---|---|---|---|
+| 25 | 78 | 7,437 | — | 26 ms | 0% | PASS |
+| **50** | 151 | **14,486** | — | 59 ms | 0% | **PASS (max)** |
+| 100 | 148 | 14,174 | — | 580 ms | 0% | FAIL: write p95 |
+
+### `stress`
+
+| Users | Req/s | Events/s | Writes p50 / p95 / p99 | Everyday reads p50 / p95 / p99 | Heavy reads p50 / p95 / p99 | Errors | API cores (of 2) | DB cores (of 4) |
+|---|---|---|---|---|---|---|---|---|
+| 25 | 77 | 2,976 | 15 ms / 32 ms / 57 ms | 8 ms / 23 ms / 54 ms | 35 ms / 84 ms / 120 ms | 0% | 0.6 | 0.7 |
+| 50 | 150 | 5,819 | 20 ms / 82 ms / 200 ms | 11 ms / 70 ms / 170 ms | 41 ms / 140 ms / 280 ms | 0% | 1.4 | 2.0 |
+| 100 | 159 | 6,024 | 310 ms / 610 ms / 830 ms | 240 ms / 560 ms / 740 ms | 410 ms / 920 ms / 1.1 s | 0% | 1.9 | 3.9 |
+| 150 | 169 | 6,200 | 530 ms / 1.3 s / 1.8 s | 400 ms / 1.1 s / 1.6 s | 670 ms / 1.5 s / 1.9 s | 0% | 2.0 | 3.7 |
+| 200 | 171 | 6,555 | 750 ms / 1.7 s / 2.5 s | 700 ms / 1.8 s / 2.5 s | 930 ms / 1.9 s / 2.7 s | 0% | 2.0 | 3.6 |
+| **300** | **174** (peak) | 7,109 | 1.2 s / 2.9 s / 4.3 s | 1.2 s / 2.9 s / 4.3 s | 1.7 s / 3.6 s / 5.5 s | 0% | 2.0 | 3.2 |
+| 400 | 165 | 6,965 | 1.9 s / 4.3 s / 5.9 s | 2.0 s / 4.3 s / 5.7 s | 2.3 s / 4.9 s / 6.4 s | 0% | 2.0 | 3.3 |
+| 600 | 161 | 7,106 | 3.1 s / 7.1 s / 10.0 s | 3.5 s / 7.3 s / 11.0 s | 3.6 s / 7.4 s / 11.0 s | 0% | 2.0 | 3.1 |
+
+**What this shows:**
+
+- **Heavy reads meet the target for the first time:** 25 users at 73 req/s,
+  p95 98 ms (run 4: 250 ms). 50 users still miss (870 ms).
+- **With all traffic at once, 50 users are fast for every kind of request**
+  (p95: writes 82 ms, everyday reads 70 ms, heavy reads 140 ms; run 4: 310–
+  780 ms), and the database uses 2 of its 4 cores. Peak 155 → 174 req/s.
+- **The API is now the limit:** from 100 users it is at 2 of 2 cores.
+- **Everyday traffic still misses at 100 users** (p95 230 ms), the same API
+  edge as run 4. **Writes are unchanged** (14,486 events/s at 50 writers).
+
+**Still to improve:**
+
+- API CPU: full from 100 users with all traffic at once, and writes have
+  been flat at about 14,500 events/s since run 2.
+- The 90-day per-hour chart is now the slowest read (it cannot use the daily
+  totals).
 
 <!-- generated:end -->
