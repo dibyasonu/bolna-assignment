@@ -2,6 +2,7 @@ from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
+from fastapi.staticfiles import StaticFiles
 from fastapi_pagination import add_pagination
 from loguru import logger
 from sqlalchemy import literal
@@ -35,6 +36,8 @@ app.add_exception_handler(DBAPIError, database_error_handler)
 app.include_router(usage_router, prefix="/v1")
 app.include_router(tenants_router, prefix="/v1/admin")
 add_pagination(app)
+# A small dashboard over this API: open /ui and paste a tenant API key.
+app.mount("/ui", StaticFiles(directory="src/static", html=True), name="ui")
 
 
 @app.get("/healthcheck", tags=["health"])

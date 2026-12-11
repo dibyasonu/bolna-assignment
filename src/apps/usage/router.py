@@ -4,6 +4,8 @@ from fastapi import APIRouter, Depends, Query
 from fastapi_pagination.ext.sqlmodel import apaginate
 
 from src.apps.tenants.dependencies import CurrentTenantDep, current_tenant_id
+from src.apps.tenants.models import Tenant
+from src.apps.tenants.schemas import CurrentTenant
 from src.apps.usage import service
 from src.apps.usage.schemas import (
     EventsBatchIn,
@@ -19,6 +21,14 @@ from src.core.rate_limit import read_limit, write_limit
 # Router-level check: every route needs a valid tenant key, even one that forgets
 # the CurrentTenantDep parameter. FastAPI caches it, so it is still one lookup.
 router = APIRouter(tags=["usage"], dependencies=[Depends(current_tenant_id)])
+
+
+@router.get("/tenant", dependencies=[Depends(read_limit)])
+async def get_current_tenant(
+    tenant_id: CurrentTenantDep, session: DbSessionDep
+) -> CurrentTenant:
+    """The tenant your API key belongs to."""
+    return CurrentTenant.model_validate(await session.get(Tenant, tenant_id))
 
 
 @router.post("/events", dependencies=[Depends(write_limit)])

@@ -75,13 +75,18 @@ async def ingest_events(
     return IngestResult(accepted=accepted, duplicates=len(events) - accepted)
 
 
+def _subject_is(column: Any, subject: str) -> Any:
+    """Filter on one agent; an empty subject means events with no agent."""
+    return column.is_(None) if subject == "" else column == subject
+
+
 def events_query(tenant_id: int, filters: EventsFilter) -> SelectOfScalar[UsageEvent]:
     """The tenant's raw events matching the filters, newest first (keyset order)."""
     stmt = select(UsageEvent).where(UsageEvent.tenant_id == tenant_id)
     if filters.metric is not None:
         stmt = stmt.where(UsageEvent.metric == filters.metric)
     if filters.subject is not None:
-        stmt = stmt.where(UsageEvent.subject == filters.subject)
+        stmt = stmt.where(_subject_is(UsageEvent.subject, filters.subject))
     if filters.call_id is not None:
         stmt = stmt.where(UsageEvent.call_id == filters.call_id)
     if filters.from_ is not None:
@@ -113,7 +118,7 @@ def _rollup_rows(
         c.bucket < last,
     )
     if query.subject is not None:
-        stmt = stmt.where(c.subject == query.subject)
+        stmt = stmt.where(_subject_is(c.subject, query.subject))
     return stmt
 
 
@@ -133,7 +138,7 @@ def _raw_rows(
         or_(*(and_(occurred >= start, occurred < end) for start, end in spans)),
     )
     if query.subject is not None:
-        stmt = stmt.where(e.subject == query.subject)
+        stmt = stmt.where(_subject_is(e.subject, query.subject))
     if query.call_id is not None:
         stmt = stmt.where(e.call_id == query.call_id)
     if query.group_by == GroupBy.CALL_ID:

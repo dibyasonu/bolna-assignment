@@ -1,0 +1,342 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Usage</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,400..800&display=swap" rel="stylesheet">
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
+<style>
+  :root {
+    --paper:#eef1ee; --sheet:#f8faf8; --ink:#17201d; --muted:#5a6863; --rule:#cfd7d2;
+    --signal:#1f4fb0; --signal-soft:#1f4fb01f; --warn:#b3401a; --ok:#25744a;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --paper:#141a18; --sheet:#1a221f; --ink:#e4ebe7; --muted:#93a39c; --rule:#2c3733;
+      --signal:#7fa6f5; --signal-soft:#7fa6f526; --warn:#f08a68; --ok:#6fcf98;
+    }
+  }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--paper); color:var(--ink); font:15px/1.45 "Archivo", system-ui, sans-serif; font-variation-settings:"wdth" 100; }
+  /* 62.5% of the screen on wide monitors; smaller screens get the full width. */
+  .page { width:62.5%; margin:0 auto; padding:28px 40px 64px; }
+  @media (max-width:1760px) { .page { width:auto; } }
+  :focus-visible { outline:2px solid var(--signal); outline-offset:2px; }
+
+  /* Top bar: title on the left, key and API state on the right. */
+  .top { display:flex; align-items:baseline; gap:20px; flex-wrap:wrap; }
+  .top h1 { margin:0 auto 0 0; font-size:30px; font-weight:800; font-variation-settings:"wdth" 75; letter-spacing:-0.01em; }
+  .tenant { font-weight:500; color:var(--muted); font-variation-settings:"wdth" 75; }
+  .navlink { font-size:14px; color:var(--signal); }
+  .health { font-size:13px; color:var(--muted); display:flex; align-items:center; gap:6px; }
+  .health::before { content:""; width:8px; height:8px; border-radius:50%; background:var(--muted); }
+  .health.ok::before { background:var(--ok); } .health.down::before { background:var(--warn); }
+  .keyform { display:flex; gap:6px; }
+
+  input, select, button { font:inherit; font-size:14px; color:var(--ink); background:var(--sheet); border:1px solid var(--rule); border-radius:4px; padding:7px 10px; }
+  button { cursor:pointer; font-weight:600; }
+  button.go { background:var(--signal); border-color:var(--signal); color:var(--sheet); }
+  button:disabled { opacity:.45; cursor:default; }
+
+  /* Controls: segmented range picker plus two inputs, on one rule-bounded line. */
+  .controls { display:flex; gap:22px; align-items:center; flex-wrap:wrap; margin:22px 0 0; padding:14px 0; border-top:2px solid var(--ink); border-bottom:1px solid var(--rule); }
+  .controls label { display:flex; gap:8px; align-items:center; color:var(--muted); font-size:14px; }
+  .seg { display:inline-flex; border:1px solid var(--rule); border-radius:4px; overflow:hidden; }
+  .seg button { border:0; border-radius:0; background:transparent; font-weight:500; padding:7px 12px; }
+  .seg button + button { border-left:1px solid var(--rule); }
+  .seg button[aria-pressed="true"] { background:var(--ink); color:var(--paper); }
+  .notice { color:var(--warn); font-size:14px; margin-left:auto; }
+
+  /* Meter strip: six readouts divided by rules; the selected one carries the signal bar. */
+  .meters { display:grid; grid-template-columns:repeat(6, minmax(0,1fr)); border-bottom:1px solid var(--rule); }
+  .meter { all:unset; cursor:pointer; padding:16px 16px 14px; border-left:1px solid var(--rule); box-shadow:inset 0 3px 0 transparent; }
+  .meter:first-child { border-left:0; padding-left:0; }
+  .meter[aria-pressed="true"] { box-shadow:inset 0 3px 0 var(--signal); }
+  .meter:focus-visible { outline:2px solid var(--signal); }
+  .meter .name { font-size:13px; color:var(--muted); }
+  .meter .value { display:block; font-size:38px; line-height:1.05; font-weight:700; font-variation-settings:"wdth" 68; font-variant-numeric:tabular-nums; margin-top:4px; }
+  .meter .unit { font-size:13px; color:var(--muted); }
+  .meter[aria-pressed="true"] .value { color:var(--signal); }
+
+  section { padding-top:26px; }
+  h2 { margin:0 0 4px; font-size:19px; font-weight:700; font-variation-settings:"wdth" 85; }
+  .note { margin:0 0 12px; font-size:13px; color:var(--muted); }
+  .chart { position:relative; height:clamp(320px, 38vh, 460px); }
+  .chart.short { height:clamp(300px, 34vh, 400px); }
+  .split { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:40px; }
+
+  table { width:100%; border-collapse:collapse; font-size:14px; font-variant-numeric:tabular-nums; }
+  th { text-align:left; font-weight:600; color:var(--muted); font-size:13px; padding:6px 8px; border-bottom:1px solid var(--ink); position:sticky; top:0; background:var(--paper); }
+  td { padding:6px 8px; border-bottom:1px solid var(--rule); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:320px; }
+  .num { text-align:right; }
+  .scroll { max-height:300px; overflow:auto; }
+  .ledger .scroll { max-height:420px; }
+  .faint { color:var(--muted); }
+  .st-ok { color:var(--ok); } .st-bad { color:var(--warn); font-weight:600; }
+  .slow { color:var(--warn); }
+  /* Writes stand out among the reads: a sent event is easy to find. */
+  tr.write td { background:var(--signal-soft); } tr.write b { color:var(--signal); }
+
+  .ledger-head { display:flex; align-items:end; gap:16px; flex-wrap:wrap; margin-bottom:12px; }
+  .ledger-head > div:first-child { margin-right:auto; }
+  .sendform { display:flex; gap:6px; align-items:center; flex-wrap:wrap; }
+  .sendform .result { font-size:13px; color:var(--muted); min-width:160px; }
+  .more { margin-top:10px; }
+
+  @media (max-width:980px) {
+    .meters { grid-template-columns:repeat(3, minmax(0,1fr)); }
+    .meter:nth-child(4) { border-left:0; padding-left:0; }
+    .split { grid-template-columns:1fr; }
+  }
+  @media (max-width:560px) {
+    .page { padding:20px 16px 48px; }
+    .meters { grid-template-columns:repeat(2, minmax(0,1fr)); }
+    .meter:nth-child(odd) { border-left:0; padding-left:0; } .meter:nth-child(4) { border-left:1px solid var(--rule); padding-left:16px; }
+  }
+</style>
+</head>
+<body>
+<div class="page">
+  <header class="top">
+    <h1>Usage <span id="tenant" class="tenant"></span></h1>
+    <a class="navlink" href="timeline.html">How it got faster</a>
+    <span id="health" class="health">Checking the API</span>
+    <form class="keyform" id="keyform">
+      <input id="key" type="password" placeholder="Paste a tenant API key" size="32" aria-label="Tenant API key" autocomplete="off">
+      <button class="go">Show usage</button>
+    </form>
+  </header>
+
+  <div class="controls">
+    <div class="seg" id="range" role="group" aria-label="Time range">
+      <button type="button" data-h="24">24 hours</button>
+      <button type="button" data-h="168">7 days</button>
+      <button type="button" data-h="720" aria-pressed="true">30 days</button>
+      <button type="button" data-h="2160">90 days</button>
+    </div>
+    <label>Per <select id="gran"><option value="hour">hour</option><option value="day" selected>day</option><option value="month">month</option></select></label>
+    <label>Agent <select id="subject"><option value="*">All agents</option><option value="">No agent</option></select></label>
+    <span id="notice" class="notice" role="status"></span>
+  </div>
+
+  <div class="meters" id="meters"></div>
+
+  <section>
+    <h2 id="seriesTitle">Over time</h2>
+    <p class="note">The first and last points cover part of a period, so they read low.</p>
+    <div class="chart"><canvas id="series" aria-label="Usage over time"></canvas></div>
+  </section>
+
+  <section class="split">
+    <div>
+      <h2>Top agents</h2>
+      <p class="note">Click an agent to see only its usage.</p>
+      <div class="chart short"><canvas id="agents" aria-label="Usage by agent"></canvas></div>
+    </div>
+    <div>
+      <h2>API calls from this page</h2>
+      <p class="note">Each request this page made, newest first. Over 500 ms is marked.</p>
+      <div class="scroll"><table><thead><tr><th>Request</th><th>Status</th><th class="num">Time</th></tr></thead><tbody id="log"></tbody></table></div>
+    </div>
+  </section>
+
+  <section class="ledger">
+    <div class="ledger-head">
+      <div><h2>Recent events</h2><p class="note" style="margin:0">Raw events as stored, newest first.</p></div>
+      <form class="sendform" id="sendform">
+        <select id="tMetric" aria-label="Metric"></select>
+        <input id="tQty" type="number" value="1" min="0" step="any" style="width:80px" aria-label="Quantity">
+        <input id="tSubject" placeholder="Agent (optional)" size="14" aria-label="Agent">
+        <button>Send test event</button>
+        <span id="sendResult" class="result" role="status"></span>
+      </form>
+    </div>
+    <div class="scroll"><table><thead><tr><th>When</th><th>Metric</th><th class="num">Quantity</th><th>Agent</th><th>Call</th></tr></thead><tbody id="events"></tbody></table></div>
+    <button id="more" class="more">Show older events</button>
+  </section>
+</div>
+
+<script>
+// Seconds metrics read better as hours; quantities stay exact in the event table.
+const METRICS = {
+  call_seconds: { name: "Call time", unit: "hours", scale: 3600 },
+  stt_seconds: { name: "Speech-to-text", unit: "hours", scale: 3600 },
+  tts_characters: { name: "Text-to-speech", unit: "characters", scale: 1 },
+  llm_input_tokens: { name: "LLM input", unit: "tokens", scale: 1 },
+  llm_output_tokens: { name: "LLM output", unit: "tokens", scale: 1 },
+  llm_cached_input_tokens: { name: "LLM cached input", unit: "tokens", scale: 1 },
+};
+const KEYS = Object.keys(METRICS);
+const $ = (id) => document.getElementById(id);
+const compact = new Intl.NumberFormat(undefined, { notation: "compact", maximumFractionDigits: 1 });
+const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+let metric = KEYS[0], hours = 720, cursor = null, eventsCall = 0;
+const charts = {};
+
+$("key").value = localStorage.getItem("apiKey") || "";
+$("tMetric").innerHTML = KEYS.map((m) => `<option value="${m}">${METRICS[m].name}</option>`).join("");
+
+function shortPath(path) {
+  const [p, q] = path.split("?"), keep = ["metric", "granularity", "group_by", "subject", "size"];
+  const params = [...new URLSearchParams(q || "")].filter(([k]) => keep.includes(k)).map(([k, v]) => `${k}=${v}`);
+  return params.length ? `${p}?${params.join("&")}` : p;
+}
+
+// Every request goes through here, so the log shows what the page asked and how long it took.
+async function api(path, opts = {}) {
+  const t0 = performance.now();
+  const res = await fetch(path, { ...opts, headers: { Authorization: `Bearer ${$("key").value.trim()}`, "Content-Type": "application/json" } });
+  const ms = Math.round(performance.now() - t0);
+  $("log").insertAdjacentHTML("afterbegin",
+    `<tr${opts.method ? ' class="write"' : ""}><td><b>${opts.method || "GET"}</b> ${esc(shortPath(path))}</td><td class="${res.ok ? "st-ok" : "st-bad"}">${res.status}</td><td class="num ${ms > 500 ? "slow" : ""}">${ms} ms</td></tr>`);
+  const body = await res.json().catch(() => null);
+  if (res.status === 401) throw new Error("That API key was not accepted. Check it against .seed/tenant_keys.csv.");
+  if (res.status === 429) throw new Error("Too many requests for this tenant. Wait a second and refresh.");
+  if (!res.ok) throw new Error(`The API answered ${res.status}: ${JSON.stringify(body?.detail ?? body)}`);
+  return body;
+}
+
+function range() {
+  const to = new Date(), from = new Date(to - hours * 3600e3);
+  return { from: from.toISOString(), to: to.toISOString() };
+}
+// "*" is every agent; "" asks the API for events with no agent.
+const subject = () => $("subject").value;
+const filterAgent = (q) => { if (subject() !== "*") q.set("subject", subject()); };
+const agentLabel = () => ({ "*": "", "": ", no agent only" })[subject()] ?? `, ${subject()} only`;
+const value = (m, total) => Number(total) / METRICS[m].scale;
+
+function draw(id, type, labels, data, onClick) {
+  charts[id]?.destroy();
+  const signal = css("--signal"), rule = css("--rule"), muted = css("--muted");
+  const font = { family: "Archivo", size: 12 };
+  const valueAxis = { beginAtZero: true, border: { display: false }, grid: { color: rule }, ticks: { color: muted, font, maxTicksLimit: 6, callback: (v) => compact.format(v) } };
+  const labelAxis = { border: { color: muted }, grid: { display: false }, ticks: type === "bar" ? { color: css("--ink"), font, autoSkip: false } : { color: muted, font, maxTicksLimit: 9, maxRotation: 0 } };
+  charts[id] = new Chart($(id), {
+    type,
+    data: { labels, datasets: [{ data, borderColor: signal, backgroundColor: type === "bar" ? signal : css("--signal-soft"), fill: type === "line", borderWidth: 2, pointRadius: data.length < 3 ? 4 : 0, pointBackgroundColor: signal, pointHoverRadius: 4, pointHitRadius: 10, borderRadius: 3, barPercentage: 0.7, tension: 0.15 }] },
+    options: {
+      animation: false, maintainAspectRatio: false, indexAxis: type === "bar" ? "y" : "x",
+      interaction: { mode: "index", intersect: false },
+      plugins: { legend: { display: false }, tooltip: { titleFont: font, bodyFont: font, callbacks: { label: (c) => `${Number(c.raw).toLocaleString(undefined, { maximumFractionDigits: 1 })} ${METRICS[metric].unit}` } } },
+      scales: type === "bar" ? { x: valueAxis, y: labelAxis } : { x: labelAxis, y: valueAxis },
+      onClick: onClick && ((_e, els) => els.length && onClick(labels[els[0].index])),
+      onHover: onClick && ((e, els) => { e.native.target.style.cursor = els.length ? "pointer" : "default"; }),
+    },
+  });
+}
+
+async function loadTenant() {
+  $("tenant").textContent = "";
+  const t = await api("/v1/tenant");
+  $("tenant").textContent = `for ${t.name}`;
+  document.title = `Usage for ${t.name}`;
+}
+
+async function loadMeters() {
+  const results = await Promise.all(KEYS.map((m) => {
+    const q = new URLSearchParams({ metric: m, ...range() });
+    filterAgent(q);
+    return api(`/v1/usage?${q}`).catch(() => null);
+  }));
+  $("meters").innerHTML = KEYS.map((m, i) => {
+    const total = results[i]?.buckets[0]?.total ?? 0;
+    return `<button class="meter" data-m="${m}" aria-pressed="${m === metric}"><span class="name">${METRICS[m].name}</span><span class="value">${results[i] ? compact.format(value(m, total)) : "–"}</span><span class="unit">${METRICS[m].unit}</span></button>`;
+  }).join("");
+}
+
+async function loadSeries() {
+  const gran = $("gran").value;
+  const q = new URLSearchParams({ metric, granularity: gran, ...range() });
+  filterAgent(q);
+  const r = await api(`/v1/usage?${q}`);
+  const opts = gran === "hour" ? { month: "short", day: "numeric", hour: "numeric" } : gran === "day" ? { month: "short", day: "numeric" } : { year: "numeric", month: "short" };
+  $("seriesTitle").textContent = `${METRICS[metric].name} per ${gran}, in ${METRICS[metric].unit}${agentLabel()}`;
+  // The API skips empty periods; put them back as 0 so the time axis is even.
+  const totals = new Map(r.buckets.map((b) => [new Date(b.start).getTime(), value(metric, b.total)]));
+  const step = { hour: 3600e3, day: 86400e3 }[gran];
+  let points = r.buckets.map((b) => [new Date(b.start).getTime(), value(metric, b.total)]);
+  if (step) {
+    const first = Math.floor(new Date(q.get("from")) / step) * step;
+    points = [];
+    for (let t = first; t < new Date(q.get("to")); t += step) points.push([t, totals.get(t) ?? 0]);
+  }
+  draw("series", "line", points.map(([t]) => new Date(t).toLocaleString(undefined, opts)), points.map(([, v]) => v));
+}
+
+// The dropdown lists every agent with usage in the range, keeping the current pick.
+function fillAgents(names) {
+  const pick = subject();
+  names.sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+  if (![ "*", "", ...names].includes(pick)) names.unshift(pick);
+  $("subject").innerHTML = `<option value="*">All agents</option><option value="">No agent</option>` +
+    names.map((n) => `<option value="${esc(n)}">${esc(n)}</option>`).join("");
+  $("subject").value = pick;
+}
+
+async function loadAgents() {
+  const r = await api(`/v1/usage?${new URLSearchParams({ metric, group_by: "subject", ...range() })}`);
+  const top = r.buckets.sort((a, b) => b.total - a.total).slice(0, 10);
+  fillAgents(r.buckets.map((b) => b.group).filter((g) => g !== null));
+  draw("agents", "bar", top.map((b) => b.group ?? "No agent"), top.map((b) => value(metric, b.total)), (agent) => { $("subject").value = agent === "No agent" ? "" : agent; refresh(); });
+}
+
+async function loadEvents(reset) {
+  const box = $("events").closest(".scroll"), firstNew = $("events").rows.length;
+  if (reset) { cursor = null; $("events").innerHTML = ""; box.scrollTop = 0; }
+  const q = new URLSearchParams({ size: 50 });
+  if (cursor) q.set("cursor", cursor);
+  filterAgent(q);
+  const call = ++eventsCall;
+  const page = await api(`/v1/events?${q}`);
+  if (call !== eventsCall) return; // a newer load started meanwhile; its rows win
+  cursor = page.next_page;
+  $("more").disabled = !cursor;
+  if (reset && !page.items.length) $("events").innerHTML = `<tr><td colspan="5" class="faint">No events yet. Send a test event to see one here.</td></tr>`;
+  $("events").insertAdjacentHTML("beforeend", page.items.map((e) =>
+    `<tr><td>${new Date(e.occurred_at).toLocaleString()}</td><td>${METRICS[e.metric]?.name ?? esc(e.metric)}</td><td class="num">${Number(e.quantity).toLocaleString()}</td><td>${esc(e.subject)}</td><td class="faint">${esc(e.call_id)}</td></tr>`).join(""));
+  // Older rows land below the fold: bring the first one to the top (under the sticky header).
+  const row = $("events").rows[firstNew];
+  if (!reset && row) box.scrollTo({ top: row.offsetTop - box.querySelector("thead").offsetHeight, behavior: "smooth" });
+}
+
+async function refresh() {
+  $("notice").textContent = "";
+  if (!$("key").value.trim()) { $("notice").textContent = "Paste a tenant API key to see its usage. Keys are in .seed/tenant_keys.csv."; return; }
+  const failed = (await Promise.allSettled([loadTenant(), loadMeters(), loadSeries(), loadAgents(), loadEvents(true)])).filter((j) => j.status === "rejected");
+  if (failed.length) $("notice").textContent = failed[0].reason.message;
+}
+
+$("keyform").onsubmit = (e) => { e.preventDefault(); localStorage.setItem("apiKey", $("key").value.trim()); refresh(); };
+$("range").onclick = (e) => {
+  const b = e.target.closest("button"); if (!b) return;
+  hours = Number(b.dataset.h);
+  $("gran").value = hours <= 168 ? "hour" : "day"; // enough points for a line
+  $("range").querySelectorAll("button").forEach((x) => x.setAttribute("aria-pressed", x === b));
+  refresh();
+};
+$("gran").onchange = refresh;
+$("subject").onchange = refresh;
+$("more").onclick = async () => {
+  $("more").disabled = true; // one load at a time, so the same page is never added twice
+  await loadEvents(false).catch((e) => ($("notice").textContent = e.message));
+  $("more").disabled = !cursor;
+};
+$("meters").onclick = (e) => { const t = e.target.closest(".meter"); if (t) { metric = t.dataset.m; refresh(); } };
+$("sendform").onsubmit = async (e) => {
+  e.preventDefault();
+  const ev = { event_id: crypto.randomUUID(), metric: $("tMetric").value, quantity: $("tQty").value, occurred_at: new Date().toISOString(), subject: $("tSubject").value.trim() || null };
+  try { const r = await api("/v1/events", { method: "POST", body: JSON.stringify({ events: [ev] }) }); $("sendResult").textContent = r.accepted ? "Sent. It is at the top of the list." : "Already recorded."; loadEvents(true); }
+  catch (err) { $("sendResult").textContent = err.message; }
+};
+
+fetch("/healthcheck").then((r) => { $("health").textContent = r.ok ? "API is up" : `API answered ${r.status}`; $("health").className = `health ${r.ok ? "ok" : "down"}`; })
+  .catch(() => { $("health").textContent = "API is not reachable"; $("health").className = "health down"; });
+document.fonts.ready.then(refresh);
+</script>
+</body>
+</html>

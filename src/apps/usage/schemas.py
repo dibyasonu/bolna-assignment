@@ -24,7 +24,8 @@ class EventIn(BaseModel):
     event_id: str = Field(min_length=1, max_length=128)
     metric: Metric
     quantity: Decimal = Field(ge=0, max_digits=20, decimal_places=6)
-    subject: str | None = Field(default=None, max_length=128)
+    # Empty is refused: in filters an empty subject means "no agent".
+    subject: str | None = Field(default=None, min_length=1, max_length=128)
     call_id: str | None = Field(default=None, max_length=128)
     occurred_at: AwareDatetime
     properties: dict[str, Any] = Field(default_factory=dict)
@@ -78,7 +79,7 @@ class EventsFilter(BaseModel):
     """Optional filters for listing raw events."""
 
     metric: Metric | None = None
-    subject: str | None = None
+    subject: str | None = Field(None, description="Agent; empty = no agent")
     call_id: str | None = None
     from_: AwareDatetime | None = Field(default=None, alias="from")
     to: AwareDatetime | None = None
@@ -117,7 +118,7 @@ class UsageQuery(BaseModel):
     to: AwareDatetime
     granularity: Granularity | None = None
     group_by: GroupBy | None = None
-    subject: str | None = None
+    subject: str | None = Field(None, description="Agent; empty = no agent")
     call_id: str | None = None
     # Per-call totals (group_by=call_id) grow with traffic, so they come in
     # pages ordered by call_id: pass a response's next_page back as cursor.

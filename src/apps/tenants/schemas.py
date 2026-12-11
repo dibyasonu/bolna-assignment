@@ -42,3 +42,12 @@ class TenantCreated(TenantOut):
     """A new tenant plus its first API key, whose raw value is shown only once."""
 
     api_key: ApiKeyCreated
+
+
+class CurrentTenant(BaseModel):
+    """The tenant an API key belongs to."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    name: str

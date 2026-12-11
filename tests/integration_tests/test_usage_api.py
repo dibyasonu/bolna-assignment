@@ -15,6 +15,14 @@ def client(client: AsyncClient, tenant_headers: dict[str, str]) -> AsyncClient:
     return client
 
 
+async def test_tenant_shows_whose_key_it_is(client: AsyncClient) -> None:
+    """The key resolves to the tenant that owns it."""
+    response = await client.get("/v1/tenant")
+
+    assert response.status_code == 200
+    assert response.json()["name"] == "acme"
+
+
 def _event(event_id: str, **overrides: Any) -> dict[str, Any]:
     event: dict[str, Any] = {
         "event_id": event_id,
@@ -54,6 +62,7 @@ async def test_ingest_rejects_whole_batch_on_one_bad_event(client: AsyncClient) 
             "future", occurred_at=(datetime.now(UTC) + timedelta(days=2)).isoformat()
         ),
         _event("negative", quantity="-1"),
+        _event("empty-agent", subject=""),  # empty means "no agent" in filters
     ]
     for event in bad[1:]:
         response = await client.post("/v1/events", json={"events": [bad[0], event]})
@@ -61,6 +70,21 @@ async def test_ingest_rejects_whole_batch_on_one_bad_event(client: AsyncClient) 
 
     listed = await client.get("/v1/events")
     assert listed.json()["items"] == []
+
+
+async def test_empty_subject_filters_events_with_no_agent(client: AsyncClient) -> None:
+    """subject= (empty) picks the events that have no agent, in usage and events."""
+    await _ingest(client, _event("agent"), _event("none", quantity="5", subject=None))
+    window = {"from": "2026-12-01T00:00:00Z", "to": "2026-12-02T00:00:00Z"}
+
+    usage = await client.get(
+        "/v1/usage", params=window | {"metric": "call_seconds", "subject": ""}
+    )
+    events = await client.get("/v1/events", params=window | {"subject": ""})
+
+    assert usage.status_code == 200, usage.text
+    assert [b["total"] for b in usage.json()["buckets"]] == ["5.000000"]
+    assert [e["event_id"] for e in events.json()["items"]] == ["none"]
 
 
 async def test_usage_total_series_and_grouping(client: AsyncClient) -> None:
