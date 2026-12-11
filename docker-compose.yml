@@ -42,7 +42,8 @@ services:
     volumes:
       - usage_events-tsdb-data:/var/lib/postgresql
     # Fixed server size, so load-test numbers mean "on 4 cores / 8 GB".
-    cpus: 4
+    # CI lowers it: GitHub's runners have 2 CPUs.
+    cpus: ${DB_CPUS:-4}
     mem_limit: 8g
     # Docker's 64 MB default is too small for parallel queries with this work_mem.
     shm_size: 1g
