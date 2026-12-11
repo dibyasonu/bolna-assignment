@@ -1,0 +1,225 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How the service got faster</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,400..800&display=swap" rel="stylesheet">
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
+<style>
+  /* Same paper, ink and signal blue as the dashboard. */
+  :root {
+    --paper:#eef1ee; --sheet:#f8faf8; --ink:#17201d; --muted:#5a6863; --rule:#cfd7d2;
+    --signal:#1f4fb0; --signal-soft:#1f4fb01f; --warn:#b3401a; --ok:#25744a;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --paper:#141a18; --sheet:#1a221f; --ink:#e4ebe7; --muted:#93a39c; --rule:#2c3733;
+      --signal:#7fa6f5; --signal-soft:#7fa6f526; --warn:#f08a68; --ok:#6fcf98;
+    }
+  }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--paper); color:var(--ink); font:15px/1.5 "Archivo", system-ui, sans-serif; }
+  .page { width:62.5%; margin:0 auto; padding:28px 40px 80px; }
+  @media (max-width:1760px) { .page { width:auto; } }
+  :focus-visible { outline:2px solid var(--signal); outline-offset:2px; }
+  a { color:var(--signal); }
+
+  .top { display:flex; align-items:baseline; gap:20px; flex-wrap:wrap; padding-bottom:14px; border-bottom:2px solid var(--ink); }
+  .top h1 { margin:0 auto 0 0; font-size:30px; font-weight:800; font-variation-settings:"wdth" 75; letter-spacing:-0.01em; }
+  .setup { display:grid; grid-template-columns:minmax(0,1fr) auto minmax(0,1.3fr); align-items:center; gap:20px; margin:18px 0 0; }
+  .lede { color:var(--muted); margin:0; }
+  .arrow { font-size:28px; color:var(--signal); line-height:1; }
+  .specs { margin:0; display:grid; grid-template-columns:auto 1fr; gap:6px 16px; padding:14px 18px; background:var(--sheet); border:1px solid var(--rule); border-radius:4px; font-size:14px; }
+  .specs dt { color:var(--muted); }
+  .specs dd { margin:0; font-weight:600; }
+  @media (max-width:760px) { .setup { grid-template-columns:1fr; } .arrow { transform:rotate(90deg); justify-self:start; } }
+
+  /* Before → after strip: where it started, where it is now. */
+  .gains { display:grid; grid-template-columns:repeat(4, minmax(0,1fr)); border-bottom:1px solid var(--rule); margin-top:18px; }
+  .gain { padding:16px 16px 14px; border-left:1px solid var(--rule); }
+  .gain:first-child { border-left:0; padding-left:0; }
+  .gain .name { font-size:13px; color:var(--muted); }
+  .gain .now { display:block; font-size:40px; line-height:1.05; font-weight:700; font-variation-settings:"wdth" 68; color:var(--signal); font-variant-numeric:tabular-nums; margin-top:4px; }
+  .gain .was { font-size:13px; color:var(--muted); }
+  .gain .was b { color:var(--ink); font-weight:600; }
+
+  h2 { margin:0 0 4px; font-size:19px; font-weight:700; font-variation-settings:"wdth" 85; }
+  .note { margin:0 0 12px; font-size:13px; color:var(--muted); max-width:80ch; }
+  section { padding-top:30px; }
+  .charts { display:grid; grid-template-columns:repeat(2, minmax(0,1fr)); gap:28px 40px; }
+  .chart { position:relative; height:220px; }
+  .chart-title { font-size:14px; font-weight:600; margin:0 0 6px; }
+
+  /* The timeline: date on the left, a rail with one dot per run, the change on the right. */
+  .timeline { list-style:none; margin:8px 0 0; padding:0; }
+  .milestone { display:grid; grid-template-columns:118px 28px minmax(0,1fr); }
+  .when { padding:18px 10px 0 0; text-align:right; font-size:13px; color:var(--muted); font-variant-numeric:tabular-nums; }
+  .when b { display:block; color:var(--ink); font-size:14px; }
+  .rail { position:relative; }
+  .rail::before { content:""; position:absolute; left:13px; top:0; bottom:0; width:2px; background:var(--rule); }
+  .milestone:first-child .rail::before { top:24px; }
+  .milestone:last-child .rail::before { bottom:auto; height:24px; }
+  .rail::after { content:""; position:absolute; left:7px; top:20px; width:10px; height:10px; border-radius:50%; background:var(--paper); border:2px solid var(--signal); }
+  .milestone:last-child .rail::after { background:var(--signal); }
+  .body { padding:14px 0 26px 6px; border-bottom:1px solid var(--rule); }
+  .milestone:last-child .body { border-bottom:0; }
+  .body h3 { margin:0; font-size:18px; font-weight:700; font-variation-settings:"wdth" 85; }
+  .body h3 span { color:var(--muted); font-weight:500; }
+  .body p { margin:4px 0 12px; max-width:80ch; }
+  /* The title opens a short explanation of what the change did and why the numbers moved. */
+  .body summary { list-style:none; cursor:pointer; }
+  .body summary::-webkit-details-marker { display:none; }
+  .body summary h3::after { content:"What it did"; margin-left:8px; vertical-align:2px; font-size:12px; font-weight:600; color:var(--signal); border:1px solid var(--rule); border-radius:4px; padding:1px 8px; }
+  .body details[open] summary h3::after { content:"Hide"; }
+  .body summary:hover h3 { text-decoration:underline; text-decoration-thickness:1px; text-underline-offset:3px; }
+  .body .next { margin:-8px 0 14px; max-width:80ch; padding:0 14px; color:var(--muted); }
+  .body .why { margin:0 0 14px; max-width:80ch; padding:10px 14px; background:var(--signal-soft); border-left:3px solid var(--signal); border-radius:0 4px 4px 0; }
+  .stats { display:grid; grid-template-columns:repeat(4, minmax(0,1fr)); gap:10px 24px; }
+  .stat .k { font-size:12px; color:var(--muted); }
+  .stat .v { font-size:22px; font-weight:700; font-variation-settings:"wdth" 75; font-variant-numeric:tabular-nums; }
+  .stat .d { font-size:12px; font-weight:600; }
+  .stat.big { background:color-mix(in srgb, var(--ok) 14%, transparent); border-radius:4px; padding:4px 8px; margin:-4px -8px; }
+  .jump { font-style:normal; font-size:12px; font-weight:700; color:var(--ok); border:1px solid currentColor; border-radius:999px; padding:1px 8px; margin-left:8px; vertical-align:middle; }
+  .milestone.major .rail::after { background:var(--ok); border-color:var(--ok); width:14px; height:14px; left:5px; top:18px; }
+  .d.up { color:var(--ok); } .d.down { color:var(--warn); } .d.same { color:var(--muted); font-weight:500; }
+
+  @media (max-width:980px) {
+    .gains, .stats { grid-template-columns:repeat(2, minmax(0,1fr)); }
+    .gain:nth-child(3) { border-left:0; padding-left:0; }
+    .charts { grid-template-columns:1fr; }
+  }
+  @media (max-width:560px) {
+    .page { padding:20px 16px 48px; }
+    .milestone { grid-template-columns:0 28px minmax(0,1fr); }
+    .when { display:none; }
+  }
+</style>
+</head>
+<body>
+<div class="page">
+  <header class="top">
+    <h1>How the service got faster</h1>
+    <a href="./">Back to the usage dashboard</a>
+  </header>
+  <div class="setup">
+    <p class="lede">Every change was measured the same way, on the same setup, so each run faced the same work.</p>
+    <span class="arrow" aria-hidden="true">→</span>
+    <dl class="specs">
+      <dt>Data</dt><dd>50 million events, 100 tenants, last 90 days</dd>
+      <dt>Database</dt><dd>PostgreSQL 18, 4 cores, 8 GB</dd>
+      <dt>API</dt><dd>2 cores, 2 GB</dd>
+      <dt>Load test</dt><dd>Locust, adds users every 60 s</dd>
+      <dt>Latency</dt><dd>compared at the same load in every run</dd>
+    </dl>
+  </div>
+
+  <div class="gains" id="gains"></div>
+
+  <section>
+    <h2>Run by run</h2>
+    <p class="note">Each point is one run, oldest on the left. Writes and latency are compared at the same load in every run. Run 1 never reached 100 writers, so its write number is the most it handled, at 50.</p>
+    <div class="charts">
+      <div><p class="chart-title">All traffic at once: most requests per second</p><div class="chart"><canvas id="c-stress" aria-label="Most requests per second with all traffic at once, by run"></canvas></div></div>
+      <div><p class="chart-title">Writes: events per second at 100 writers</p><div class="chart"><canvas id="c-writes" aria-label="Events per second at 100 writers, by run"></canvas></div></div>
+      <div><p class="chart-title">Heavy reads: p95 at 25 users, in ms (log scale)</p><div class="chart"><canvas id="c-heavy-p95" aria-label="Heavy read p95 by run"></canvas></div></div>
+      <div><p class="chart-title">Everyday mix: p95 at 50 users, in ms</p><div class="chart"><canvas id="c-everyday" aria-label="Everyday p95 by run"></canvas></div></div>
+    </div>
+  </section>
+
+  <section>
+    <h2>Timeline</h2>
+    <p class="note">What changed in each run and how it compares with the run before. Green is better, orange is worse; a big jump (about double or more) is highlighted.</p>
+    <ol class="timeline" id="timeline"></ol>
+  </section>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+const num = (v) => Math.round(v).toLocaleString();
+const ms = (v) => (v >= 1000 ? `${(v / 1000).toLocaleString(undefined, { maximumFractionDigits: 1 })} s` : `${num(v)} ms`);
+
+// The numbers each milestone shows; lower is better for latency.
+const STATS = [
+  { key: "stress_peak_rps", name: "All traffic at once, most req/s", fmt: num, higher: true },
+  { key: "write_eps", name: "Writes, events/s at 100 writers", fmt: num, higher: true },
+  { key: "heavy_p95_ms", name: "Heavy reads, p95 at 25 users", fmt: ms, higher: false },
+  { key: "everyday_p95_ms", name: "Everyday mix, p95 at 50 users", fmt: ms, higher: false },
+];
+
+// "3.2× faster", "+18%", "−12%": big changes as a ratio, small ones as a percentage.
+function change(before, after, higher) {
+  if (before == null || after == null || before === after) return { text: "no change", cls: "same" };
+  const better = higher ? after > before : after < before;
+  const ratio = higher ? after / before : before / after;
+  // About double or more counts as a big jump and is highlighted.
+  const big = better && ratio >= 1.9;
+  if (better && ratio >= 2) return { text: `${ratio.toFixed(ratio >= 10 ? 0 : 1)}× ${higher ? "more" : "faster"}`, cls: "up", big };
+  const pct = Math.round(((after - before) / before) * 100);
+  if (pct === 0) return { text: "about the same", cls: "same" };
+  return { text: `${pct > 0 ? "+" : "−"}${Math.abs(pct)}%`, cls: better ? "up" : "down", big };
+}
+
+function gains(runs) {
+  const first = runs[0], last = runs.at(-1);
+  $("gains").innerHTML = STATS.map((s) => {
+    const c = change(first[s.key], last[s.key], s.higher);
+    return `<div class="gain"><span class="name">${s.name}</span><span class="now">${s.fmt(last[s.key])}</span>
+      <span class="was">from <b>${s.fmt(first[s.key])}</b> in run 1, ${c.text}</span></div>`;
+  }).join("");
+}
+
+function timeline(runs) {
+  $("timeline").innerHTML = runs.map((r, i) => {
+    const prev = runs[i - 1];
+    const when = new Date(r.date.replace(" ", "T"));
+    let major = false;
+    const stats = STATS.map((s) => {
+      const c = prev ? change(prev[s.key], r[s.key], s.higher) : { text: "starting point", cls: "same" };
+      major ||= Boolean(c.big);
+      return `<div class="stat${c.big ? " big" : ""}"><div class="k">${s.name}</div><div class="v">${s.fmt(r[s.key])}</div><div class="d ${c.cls}">${c.text}</div></div>`;
+    }).join("");
+    return `<li class="milestone${major ? " major" : ""}">
+      <div class="when"><b>${when.toLocaleDateString(undefined, { day: "numeric", month: "short" })}</b>${when.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", hour12: true })}</div>
+      <div class="rail"></div>
+      <div class="body"><details><summary><h3>${r.title[0].toUpperCase() + r.title.slice(1)} <span>run ${r.run}${i === runs.length - 1 ? ", the current version" : ""}</span>${major ? `<em class="jump">Big jump</em>` : ""}</h3><p>${r.change}</p></summary><p class="why">${r.summary}</p><p class="next"><b>Still to improve:</b> ${r.next}</p></details><div class="stats">${stats}</div></div>
+    </li>`;
+  }).join("");
+}
+
+function chart(id, runs, key, kind) {
+  const signal = css("--signal"), rule = css("--rule"), muted = css("--muted");
+  const font = { family: "Archivo", size: 12 };
+  const values = runs.map((r) => r[key]);
+  new Chart($(id), {
+    type: kind === "bar" ? "bar" : "line",
+    data: { labels: runs.map((r) => `Run ${r.run}`), datasets: [{ data: values, borderColor: signal, backgroundColor: signal, borderWidth: 2, borderRadius: 3, barPercentage: 0.6, pointRadius: 4, pointHoverRadius: 6, tension: 0 }] },
+    options: {
+      animation: false, maintainAspectRatio: false,
+      plugins: { legend: { display: false }, tooltip: { titleFont: font, bodyFont: font, callbacks: {
+        title: (items) => `${items[0].label}: ${runs[items[0].dataIndex].title}`,
+        label: (c) => (key.endsWith("_ms") ? ms(c.raw) : num(c.raw)),
+      } } },
+      scales: {
+        x: { grid: { display: false }, border: { color: muted }, ticks: { color: muted, font } },
+        y: { type: kind === "log" ? "logarithmic" : "linear", beginAtZero: kind !== "log", border: { display: false }, grid: { color: rule },
+             ticks: { color: muted, font, maxTicksLimit: 6, callback: (v) => (kind === "log" && ![10, 100, 1000, 10000].includes(v) ? "" : Number(v).toLocaleString()) } },
+      },
+    },
+  });
+}
+
+fetch("timeline.json").then((r) => r.json()).then((runs) => {
+  gains(runs);
+  chart("c-stress", runs, "stress_peak_rps", "bar");
+  chart("c-writes", runs, "write_eps", "bar");
+  chart("c-heavy-p95", runs, "heavy_p95_ms", "log");
+  chart("c-everyday", runs, "everyday_p95_ms", "line");
+  timeline(runs);
+});
+</script>
+</body>
+</html>

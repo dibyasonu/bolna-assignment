@@ -8,12 +8,16 @@ Run with `make perf-report` (also run by `make capacity run=N`). Inputs:
 Outputs:
   docs/perf/<profile>.png         one chart per profile, every run side by side
   docs/perf/stress.png            the stress test: requests/s per step, every run
+  docs/perf/timeline.png          the README chart: throughput and p95 per run
+  src/static/timeline.json        the same numbers for the /ui/timeline page
   docs/performance.md             the part between the "generated" markers
 """
 
 import csv
+import json
 import re
 from pathlib import Path
+from typing import Any
 
 import matplotlib as mpl
 
@@ -25,6 +29,7 @@ from scripts.loadtest.capacity import MAX_FAIL_RATIO, READ_P95_MS, WRITE_P95_MS
 
 PERF = Path("docs/perf")
 DOC = Path("docs/performance.md")
+TIMELINE_JSON = Path("src/static/timeline.json")
 START, END = "<!-- generated:start -->", "<!-- generated:end -->"
 
 # profile: (throughput column, its label, p95 column, its target in ms)
@@ -323,12 +328,102 @@ def generated_section(runs: list[tuple[int, str]]) -> str:
     return "\n".join(out).strip()
 
 
+def _at(steps: list[dict[str, str]], users: int, column: str) -> float | None:
+    """The value at one load step, or None if the run did not reach it."""
+    return next((float(s[column]) for s in steps if int(s["users"]) == users), None)
+
+
+def _peak(steps: list[dict[str, str]], column: str) -> float | None:
+    """The most a run handled in any step (no step had errors)."""
+    return max((float(s[column]) for s in steps), default=None)
+
+
+def milestones() -> list[dict[str, Any]]:
+    """Each run's headline numbers, measured the same way every time.
+
+    Peaks are the most a run handled at any load. Everything else is compared
+    at one fixed load per traffic type, so each run faces the same work. Run 1
+    never reached 100 writers, so its writes are the most it handled (at 50).
+    """
+    out = []
+    for row in _read(PERF / "runs.csv"):
+        run = int(row["run"])
+        normal, heavy, writes = (_steps(run, p) for p in PROFILES)
+        out.append(
+            {
+                "run": run,
+                "title": row["label"].split(": ", 1)[1],
+                "date": row["date"],
+                "change": row["change"],
+                "summary": row["summary"],
+                "next": row["next"],
+                "stress_peak_rps": _peak(_stress(run), "req_per_s"),
+                "everyday_p95_ms": _at(normal, 50, "read_p95_ms"),
+                "heavy_rps": _at(heavy, 25, "req_per_s"),
+                "heavy_p95_ms": _at(heavy, 25, "read_p95_ms"),
+                "write_eps": _at(writes, 100, "events_per_s")
+                or _peak(writes, "events_per_s"),
+                "write_p95_ms": _at(writes, 50, "write_p95_ms"),
+            }
+        )
+    return out
+
+
+def timeline_chart(points: list[dict[str, Any]]) -> None:
+    """Four small panels, each run left to right."""
+    # Throughput on top, latency below; latency at the same load in every run.
+    panels = [
+        ("stress_peak_rps", "All traffic at once: most req/s", "bar"),
+        ("write_eps", "Writes: events/s at 100 writers", "bar"),
+        ("heavy_p95_ms", "Heavy reads: p95 at 25 users (ms, log)", "log"),
+        ("everyday_p95_ms", "Everyday mix: p95 at 50 users (ms)", "line"),
+    ]
+    runs = [int(p["run"]) for p in points]
+    fig, axes = plt.subplots(2, 2, figsize=(10, 6))
+    for ax, (key, title, kind) in zip(axes.flat, panels, strict=True):
+        values = [float(p[key]) for p in points]
+        if kind == "bar":
+            ax.bar(runs, values, 0.6, color=COLORS[0], edgecolor="white")
+        else:
+            ax.plot(runs, values, color=COLORS[0], linewidth=2, marker="o", ms=6)
+        if kind == "log":
+            ax.set_yscale("log")
+            ax.yaxis.set_minor_formatter(FuncFormatter(lambda *_: ""))
+        elif kind == "line":
+            ax.set_ylim(0, max(values) * 1.25)
+        for i in (0, len(values) - 1):
+            ax.annotate(
+                f"{values[i]:,.0f}",
+                (runs[i], values[i]),
+                textcoords="offset points",
+                xytext=(0, 6),
+                ha="center",
+                color=TEXT,
+                fontsize=9,
+            )
+        ax.yaxis.set_major_formatter(FuncFormatter(lambda v, _: f"{v:,g}"))
+        ax.set_title(title, color=TEXT, loc="left", fontsize=10)
+        ax.set_xticks(runs, [f"Run {r}" for r in runs], fontsize=8)
+        ax.margins(x=0.08, y=0.18)
+        ax.grid(axis="y", color=GRID, linewidth=1)
+        ax.set_axisbelow(True)
+        ax.spines[["top", "right"]].set_visible(False)
+        ax.spines[["left", "bottom"]].set_color(GRID)
+        ax.tick_params(colors=MUTED)
+    fig.tight_layout()
+    fig.savefig(PERF / "timeline.png", dpi=150)
+    plt.close(fig)
+
+
 def main() -> None:
     """Redraw every chart and rewrite the generated part of the doc."""
     runs = _runs()
     for profile in PROFILES:
         chart(profile, runs)
     stress_chart(runs)
+    points = milestones()
+    timeline_chart(points)
+    TIMELINE_JSON.write_text(json.dumps(points, indent=1) + "\n")
     doc = DOC.read_text()
     pattern = re.compile(re.escape(START) + ".*" + re.escape(END), re.S)
     body = (
