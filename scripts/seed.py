@@ -224,8 +224,8 @@ async def seed(tenants: int, events: int) -> None:
         await conn.execute(text("VACUUM ANALYZE usage_events"))
         # Fill the rollups for all loaded history; afterwards their refresh
         # policies only re-sum hours and days that change.
-        # Hourly first: usage_daily is summed from it.
-        for rollup in ("usage_hourly", "usage_daily"):
+        # Hourly first: the other two are summed from it.
+        for rollup in ("usage_hourly", "usage_daily", "usage_hourly_tenant"):
             logger.info("Refreshing {}", rollup)
             await conn.execute(
                 text(f"CALL refresh_continuous_aggregate('{rollup}', NULL, NULL)")

@@ -139,18 +139,19 @@ class UsageEvent(SQLModel, table=True):
 
 # Pre-summed usage per tenant / metric / subject, kept up to date by TimescaleDB
 # in the background (continuous aggregates, created in the migrations): hourly
-# sums of usage_events, and daily sums of those. Not SQLModel tables: they are
+# sums of usage_events, daily sums of those, and hourly sums per tenant with all
+# subjects together (no subject column). Not SQLModel tables: they are
 # read-only and must not be created by metadata.create_all.
 _rollups = MetaData()
 
 
-def _rollup(name: str) -> Table:
+def _rollup(name: str, *, by_subject: bool = True) -> Table:
     return Table(
         name,
         _rollups,
         Column("tenant_id", BigInteger),
         Column("metric", String),
-        Column("subject", String),
+        *([Column("subject", String)] if by_subject else []),
         Column("bucket", DateTime(timezone=True)),
         Column("total", Numeric),
         Column("count", BigInteger),
@@ -159,6 +160,7 @@ def _rollup(name: str) -> Table:
 
 usage_hourly = _rollup("usage_hourly")
 usage_daily = _rollup("usage_daily")
+usage_hourly_tenant = _rollup("usage_hourly_tenant", by_subject=False)
 
 # DDL shared by the test database setup. The migration keeps its own copy.
 TIMESCALE_SETUP = [
@@ -210,6 +212,28 @@ TIMESCALE_SETUP = [
     SELECT add_continuous_aggregate_policy(
         'usage_daily', start_offset => NULL, end_offset => INTERVAL '1 day',
         schedule_interval => INTERVAL '1 minute'
+    )
+    """,
+    # Hourly sums per tenant with all subjects together, for hourly charts
+    # that are not split or filtered by subject.
+    """
+    CREATE MATERIALIZED VIEW usage_hourly_tenant
+    WITH (timescaledb.continuous, timescaledb.materialized_only = false) AS
+    SELECT tenant_id, metric,
+           time_bucket(INTERVAL '1 hour', bucket) AS bucket,
+           sum(total) AS total, sum(count) AS count
+    FROM usage_hourly
+    GROUP BY tenant_id, metric, time_bucket(INTERVAL '1 hour', bucket)
+    WITH NO DATA
+    """,
+    """
+    CREATE INDEX ix_usage_hourly_tenant_tenant_metric_bucket
+    ON usage_hourly_tenant (tenant_id, metric, bucket)
+    """,
+    """
+    SELECT add_continuous_aggregate_policy(
+        'usage_hourly_tenant', start_offset => NULL,
+        end_offset => INTERVAL '1 hour', schedule_interval => INTERVAL '1 minute'
     )
     """,
 ]

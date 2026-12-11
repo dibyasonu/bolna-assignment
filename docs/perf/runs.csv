@@ -5,3 +5,4 @@ run,label
 4,Run 4: TimescaleDB hourly totals
 5,Run 5: daily totals
 6,Run 6: hand-written insert
+7,Run 7: hourly totals per tenant

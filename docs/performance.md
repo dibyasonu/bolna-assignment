@@ -10,10 +10,12 @@ every 60 seconds (25, 50, 100, ... 3,200). Each step is judged only on the
 requests made during that step. The run stops at the first step that misses a
 target, so **the last passing step is the maximum load** for that profile.
 
-Before each run: `make db-restore` (the same 50M-event snapshot every time)
-and `make api-loadtest`, which starts the API with 4 workers and the per-tenant
-rate limits set too high to hit. The limits would otherwise refuse part of `read-heavy`'s
-traffic (one tenant, 25 users), and the tests measure capacity, not the limits.
+Before each run: `make db-restore` (the same 50M-event snapshot every time),
+`make migrate` (the snapshot predates later migrations; new aggregates fill
+themselves within a minute) and `make api-loadtest`, which restarts the API
+with 4 workers and the per-tenant rate limits set too high to hit. The limits
+would otherwise refuse part of `read-heavy`'s traffic (one tenant, 25 users),
+and the tests measure capacity, not the limits.
 
 ### Targets
 
@@ -92,6 +94,7 @@ Max load that meets every target, per run (higher is better).
 | Run 4: TimescaleDB hourly totals | 50 users, 161 req/s | fails at 25 users | 50 users, 13,904 events/s | 155 req/s at 200 users |
 | Run 5: daily totals | 50 users, 160 req/s | 25 users, 73 req/s | 50 users, 14,486 events/s | 174 req/s at 300 users |
 | Run 6: hand-written insert | 100 users, 321 req/s | 25 users, 75 req/s | 50 users, 15,394 events/s | 196 req/s at 200 users |
+| Run 7: hourly totals per tenant | 100 users, 316 req/s | 50 users, 147 req/s | 100 users, 29,194 events/s | 251 req/s at 200 users |
 
 ## Charts
 
@@ -471,5 +474,75 @@ the change, building SQL takes 4% of the API's CPU.
 - With the API lighter, the database is the limit again: 3.9 of 4 cores
   from 100 users. Its most expensive read is the 90-day per-hour chart (659
   ms on average), which sums hourly rows for every agent.
+
+## Run 7: hourly totals per tenant
+
+**Change:** hourly charts that are not split or filtered by agent read a third
+continuous aggregate, `usage_hourly_tenant`: hourly sums per tenant and metric
+with all agents together, summed from `usage_hourly`. It has 1.3M rows instead
+of 11.8M, so a 90-day per-hour chart reads ~2,160 rows instead of ~108,000.
+Checked exact against raw events (4 tenants × 2,153 hours, 0 mismatches).
+
+Since run 6 the API also has per-tenant rate limits in Redis (set out of reach
+for these tests) and a 5 s statement timeout.
+
+### `normal`
+
+| Users | Req/s | Events/s | Read p95 | Write p95 | Errors | Result |
+|---|---|---|---|---|---|---|
+| 25 | 80 | 1,810 | 11 ms | 11 ms | 0% | PASS |
+| 50 | 162 | 3,954 | 9 ms | 9 ms | 0% | PASS |
+| **100** | **316** | 7,541 | 14 ms | 15 ms | 0% | **PASS (max)** |
+| 200 | 394 | 8,974 | 360 ms | 420 ms | 0% | FAIL: read p95, write p95 |
+
+### `read-heavy`
+
+| Users | Req/s | Events/s | Read p95 | Write p95 | Errors | Result |
+|---|---|---|---|---|---|---|
+| 25 | 77 | 1,830 | 54 ms | 24 ms | 0% | PASS |
+| **50** | **147** | 3,829 | 100 ms | 73 ms | 0% | **PASS (max)** |
+| 100 | 131 | 2,963 | 810 ms | 940 ms | 0% | FAIL: read p95, write p95 |
+
+### `write-heavy`
+
+| Users | Req/s | Events/s | Read p95 | Write p95 | Errors | Result |
+|---|---|---|---|---|---|---|
+| 25 | 80 | 7,661 | — | 8 ms | 0% | PASS |
+| 50 | 160 | 15,354 | — | 9 ms | 0% | PASS |
+| **100** | 304 | **29,194** | — | 130 ms | 0% | **PASS (max)** |
+| 200 | 357 | 34,262 | — | 500 ms | 0% | FAIL: write p95 |
+
+### `stress`
+
+| Users | Req/s | Events/s | Writes p50 / p95 / p99 | Everyday reads p50 / p95 / p99 | Heavy reads p50 / p95 / p99 | Errors | API cores (of 2) | DB cores (of 4) |
+|---|---|---|---|---|---|---|---|---|
+| 25 | 79 | 3,053 | 7 ms / 15 ms / 55 ms | 10 ms / 24 ms / 64 ms | 21 ms / 60 ms / 110 ms | 0% | 0.4 | 0.6 |
+| 50 | 158 | 6,126 | 7 ms / 21 ms / 55 ms | 10 ms / 28 ms / 53 ms | 26 ms / 65 ms / 96 ms | 0% | 0.8 | 1.1 |
+| 100 | 185 | 7,000 | 190 ms / 600 ms / 770 ms | 180 ms / 490 ms / 690 ms | 240 ms / 580 ms / 800 ms | 0% | 1.6 | 4.0 |
+| 150 | 244 | 9,174 | 300 ms / 630 ms / 800 ms | 270 ms / 560 ms / 710 ms | 310 ms / 610 ms / 770 ms | 0% | 1.9 | 4.0 |
+| **200** | **251** (peak) | 9,562 | 470 ms / 890 ms / 1.2 s | 440 ms / 850 ms / 1.2 s | 490 ms / 900 ms / 1.1 s | 0% | 1.9 | 3.9 |
+| 300 | 243 | 9,226 | 940 ms / 1.6 s / 2.2 s | 900 ms / 1.5 s / 2.2 s | 940 ms / 1.5 s / 2.0 s | 0% | 1.9 | 3.9 |
+| 400 | 238 | 9,134 | 1.4 s / 2.5 s / 3.3 s | 1.4 s / 2.4 s / 3.2 s | 1.4 s / 2.5 s / 3.2 s | 0% | 1.8 | 4.0 |
+
+**What this shows:**
+
+- **Heavy reads pass 50 users for the first time:** 147 req/s with p95
+  100 ms (run 6 missed at 50 users with 950 ms); at 25 users p95 85 → 54 ms.
+- **All traffic at once peaks at 251 req/s** (200 users, run 6: 196, +28%).
+  At 50 users every p99 is under 100 ms; at 100 users heavy-read p95 drops
+  1.6 s → 580 ms.
+- **Writes and everyday traffic are unchanged:** 25 and 50 writers match run
+  6 to within 1%. 100 writers pass this time (29,194 events/s, p95 130 ms;
+  run 6 just missed with 310 ms), so the test reached a 200-writer step
+  (34,262 events/s); that is the extra step, not faster writes.
+
+**Still to improve:**
+
+- With all traffic at once both containers are full from 150 users (API 1.9
+  of 2 cores, database 4 of 4): next are more API processes or servers and a
+  read replica for dashboards.
+- The insert is now the database's biggest cost (48 ms on average per batch
+  of 96 events).
+- Everyday traffic tops out at 394 req/s, just under the 400 req/s goal.
 
 <!-- generated:end -->

@@ -34,7 +34,7 @@ PROFILES = {
     "write-heavy": ("events_per_s", "Events/s", "write_p95_ms", WRITE_P95_MS),
 }
 # Categorical slots in fixed order: run 1 blue, run 2 orange, run 3 aqua, ...
-COLORS = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17"]
+COLORS = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2"]
 TEXT, MUTED, GRID = "#191919", "#666666", "#e6e6e6"
 
 

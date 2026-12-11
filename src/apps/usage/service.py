@@ -3,12 +3,27 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from fastapi import HTTPException, status
-from sqlalchemy import BigInteger, Table, and_, func, literal, or_, text, union_all
+from sqlalchemy import (
+    BigInteger,
+    String,
+    Table,
+    and_,
+    func,
+    literal,
+    or_,
+    text,
+    union_all,
+)
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 from sqlmodel.sql.expression import SelectOfScalar
 
-from src.apps.usage.models import UsageEvent, usage_daily, usage_hourly
+from src.apps.usage.models import (
+    UsageEvent,
+    usage_daily,
+    usage_hourly,
+    usage_hourly_tenant,
+)
 from src.apps.usage.schemas import (
     MAX_BUCKETS,
     TOO_MANY_BUCKETS,
@@ -90,7 +105,8 @@ def _rollup_rows(
     table: Table, tenant_id: int, query: UsageQuery, first: datetime, last: datetime
 ) -> Any:
     c = table.c
-    stmt = select(c.bucket.label("ts"), c.subject.label("grp"), c.total, c.count).where(
+    grp = c.subject if "subject" in c else literal(None, String)
+    stmt = select(c.bucket.label("ts"), grp.label("grp"), c.total, c.count).where(
         c.tenant_id == tenant_id,
         c.metric == query.metric.value,
         c.bucket >= first,
@@ -134,7 +150,8 @@ async def aggregate_usage(
     """Sum one of the tenant's metrics over [from, to), optionally bucketed/grouped.
 
     The range is read from the coarsest pre-summed source that fits: whole
-    days from usage_daily, edge hours from usage_hourly, edge minutes from raw
+    days from usage_daily, edge hours from usage_hourly (usage_hourly_tenant
+    when subjects are neither split nor filtered), edge minutes from raw
     events. Anything filtered or grouped by call_id reads raw events only.
     """
     start, end = query.from_, query.to
@@ -155,8 +172,10 @@ async def aggregate_usage(
             d0, d1 = days
             pieces.append(_rollup_rows(usage_daily, tenant_id, query, d0, d1))
             hourly_spans = [(h0, d0), (d1, h1)]
+        by_subject = query.subject is not None or query.group_by == GroupBy.SUBJECT
+        hourly = usage_hourly if by_subject else usage_hourly_tenant
         pieces += [
-            _rollup_rows(usage_hourly, tenant_id, query, a, b)
+            _rollup_rows(hourly, tenant_id, query, a, b)
             for a, b in hourly_spans
             if a < b
         ]
