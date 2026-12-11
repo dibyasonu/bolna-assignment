@@ -20,6 +20,8 @@ class Settings(BaseSettings):
     postgres_password: SecretStr
     postgres_db: str = "usage_events"
     sql_echo: bool = False
+    # Postgres cancels any single statement from the API that runs longer.
+    statement_timeout_ms: int = 5000
 
     model_config = SettingsConfigDict(
         env_file=".env",
