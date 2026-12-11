@@ -9,9 +9,13 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from src.apps.tenants.service import create_tenant
 from src.apps.usage.models import TIMESCALE_SETUP
+from src.core import rate_limit
 from src.core.config import settings
 from src.core.database import get_session
 from src.main import app  # importing the app registers every table for create_all
+
+# Tests keep their rate-limit counters in their own Redis database.
+settings.redis_db = 1
 
 # Tests run against a throwaway `<db>_test` database next to the dev one.
 _app_url = settings.database_url
@@ -32,6 +36,12 @@ async def _admin(statement: str, database: str = "postgres") -> None:
     async with admin.connect() as conn:
         await conn.execute(text(statement))
     await admin.dispose()
+
+
+@pytest.fixture(scope="session", autouse=True)
+async def _empty_rate_limits(anyio_backend: str) -> None:
+    """Start every test session with no rate-limit counters left over."""
+    await rate_limit.limiter.storage.reset()
 
 
 @pytest.fixture(scope="session")

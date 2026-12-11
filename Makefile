@@ -12,8 +12,9 @@ install: ## Install deps and git hooks
 .env:
 	sed -e "s/^POSTGRES_PASSWORD=.*/POSTGRES_PASSWORD=$$(openssl rand -hex 16)/" \
 	    -e "s/^ADMIN_API_KEY=.*/ADMIN_API_KEY=$$(openssl rand -hex 32)/" \
+	    -e "s/^REDIS_PASSWORD=.*/REDIS_PASSWORD=$$(openssl rand -hex 16)/" \
 	    .env.example > .env
-	@echo "Created .env with a random POSTGRES_PASSWORD and ADMIN_API_KEY"
+	@echo "Created .env with a random POSTGRES_PASSWORD, ADMIN_API_KEY and REDIS_PASSWORD"
 
 up: .env ## Start Postgres, run migrations, start the API (http://localhost:8000/docs)
 	docker compose up --build
@@ -78,6 +79,10 @@ PROFILE_stress := Writer Reader HeavyReader
 LOCUST = uv run locust --host $(host) $(PROFILE_$(profile))
 RESULTS := scripts/loadtest/results
 
+api-loadtest: .env ## Restart the API as load tests expect: 4 workers, rate limits too high to hit
+	API_WORKERS=4 RATE_LIMIT_READS_PER_SECOND=1000000 RATE_LIMIT_WRITES_PER_SECOND=1000000 \
+	    docker compose up -d --force-recreate api
+
 # Every run serves the live UI on http://localhost:8089. Timed and capacity runs
 # start by themselves (--autostart) and quit 60 s after finishing.
 loadtest: ## Live UI on http://localhost:8089 against $(host); time=2m starts it and stops after 2m
@@ -100,7 +105,7 @@ capacity: ## Step load with live UI on :8089 until a target is missed: make capa
 STRESS_USERS := '[{"user_class_name":"Writer","weight":2},{"user_class_name":"Reader","weight":2},{"user_class_name":"HeavyReader","weight":1}]'
 PSQL = docker compose exec -T db sh -c 'psql -U "$$POSTGRES_USER" -d "$$POSTGRES_DB" -P pager=off -c "$$0"'
 
-stress: ## All traffic at once, adding users until throughput stops growing
+stress: ## All traffic at once, adding users until throughput stops growing; run `make api-loadtest` first
 	mkdir -p $(RESULTS)
 	@# Query timings need pg_stat_statements (enabled with TimescaleDB); skip if absent.
 	-$(PSQL) "SELECT pg_stat_statements_reset()" >/dev/null

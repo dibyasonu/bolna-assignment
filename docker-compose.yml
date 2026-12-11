@@ -18,6 +18,11 @@ x-app: &app
     # Inside the compose network the database is the `db` service.
     POSTGRES_HOST: db
     POSTGRES_PORT: 5432
+    REDIS_HOST: redis
+    REDIS_PORT: 6379
+    # `make api-loadtest` overrides these from the shell.
+    RATE_LIMIT_READS_PER_SECOND: ${RATE_LIMIT_READS_PER_SECOND:-100}
+    RATE_LIMIT_WRITES_PER_SECOND: ${RATE_LIMIT_WRITES_PER_SECOND:-200}
     # The source is bind-mounted; keep root-owned caches out of the host checkout.
     PYTHONDONTWRITEBYTECODE: "1"
   volumes:
@@ -100,8 +105,29 @@ services:
     depends_on:
       db:
         condition: service_healthy
+      redis:
+        condition: service_healthy
       migrator:
         condition: service_completed_successfully
+
+  # Shared counters for per-tenant rate limits, so every API worker sees the
+  # same numbers. Counters only: nothing is saved to disk.
+  redis:
+    image: redis:8.2-alpine
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD not set; run `make up` or create .env from .env.example}
+    command: >-
+      sh -c 'exec redis-server --requirepass "$$REDIS_PASSWORD" --save "" --appendonly no
+      --maxmemory 128mb --maxmemory-policy volatile-ttl'
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a \"$$REDIS_PASSWORD\" --no-auth-warning ping | grep -q PONG"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+    ports:
+      - "127.0.0.1:${REDIS_PORT:-6379}:6379"
+    cpus: 0.5
+    mem_limit: 256m
 
 volumes:
   usage_events-tsdb-data:

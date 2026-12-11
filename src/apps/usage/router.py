@@ -14,13 +14,14 @@ from src.apps.usage.schemas import (
     UsageQuery,
 )
 from src.core.database import DbSessionDep
+from src.core.rate_limit import read_limit, write_limit
 
 # Router-level check: every route needs a valid tenant key, even one that forgets
 # the CurrentTenantDep parameter. FastAPI caches it, so it is still one lookup.
 router = APIRouter(tags=["usage"], dependencies=[Depends(current_tenant_id)])
 
 
-@router.post("/events")
+@router.post("/events", dependencies=[Depends(write_limit)])
 async def ingest_events(
     batch: EventsBatchIn, tenant_id: CurrentTenantDep, session: DbSessionDep
 ) -> IngestResult:
@@ -28,7 +29,7 @@ async def ingest_events(
     return await service.ingest_events(session, tenant_id, batch.events)
 
 
-@router.get("/events")
+@router.get("/events", dependencies=[Depends(read_limit)])
 async def list_events(
     filters: Annotated[EventsFilter, Query()],
     tenant_id: CurrentTenantDep,
@@ -38,7 +39,7 @@ async def list_events(
     return await apaginate(session, service.events_query(tenant_id, filters))
 
 
-@router.get("/usage")
+@router.get("/usage", dependencies=[Depends(read_limit)])
 async def get_usage(
     query: Annotated[UsageQuery, Query()],
     tenant_id: CurrentTenantDep,
@@ -49,5 +50,7 @@ async def get_usage(
     At most 5000 buckets per response; larger answers are rejected with 422.
     Per-call totals (group_by=call_id) come in pages of `size` calls, ordered
     by call_id: pass `next_page` back as `cursor` for more.
+
+    Requests over the tenant's limits get 429 with a Retry-After header.
     """
     return await service.aggregate_usage(session, tenant_id, query)

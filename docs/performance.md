@@ -10,7 +10,10 @@ every 60 seconds (25, 50, 100, ... 3,200). Each step is judged only on the
 requests made during that step. The run stops at the first step that misses a
 target, so **the last passing step is the maximum load** for that profile.
 
-Before each run: `make db-restore` (the same 50M-event snapshot every time).
+Before each run: `make db-restore` (the same 50M-event snapshot every time)
+and `make api-loadtest`, which starts the API with 4 workers and the per-tenant
+rate limits set too high to hit. The limits would otherwise refuse part of `read-heavy`'s
+traffic (one tenant, 25 users), and the tests measure capacity, not the limits.
 
 ### Targets
 
@@ -62,6 +65,7 @@ numbers mean "on this size of server" rather than "on the author's laptop":
 |---|---|---|
 | Postgres 18 | 4 cores | 8 GB |
 | API | 2 cores | 2 GB |
+| Redis (rate-limit counters) | 0.5 cores | 256 MB |
 | Locust (load generator) | not limited | not limited |
 
 The host is WSL2 with 12 CPUs and 15 GB RAM; Locust runs there with 4

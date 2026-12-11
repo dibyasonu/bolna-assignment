@@ -1,7 +1,7 @@
 import secrets
 from typing import Annotated
 
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlmodel import col, select
 
@@ -33,6 +33,7 @@ async def require_admin(
 
 
 async def current_tenant_id(
+    request: Request,
     credentials: Annotated[
         HTTPAuthorizationCredentials | None, Depends(_tenant_bearer)
     ],
@@ -53,6 +54,7 @@ async def current_tenant_id(
     tenant_id = (await session.exec(stmt)).first()
     if tenant_id is None:
         raise _UNAUTHORIZED
+    request.state.tenant_id = tenant_id  # rate limits count per tenant
     return tenant_id
 
 

@@ -1,3 +1,5 @@
+from urllib.parse import quote
+
 from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy import URL
@@ -23,6 +25,17 @@ class Settings(BaseSettings):
     # Postgres cancels any single statement from the API that runs longer.
     statement_timeout_ms: int = 5000
 
+    # Redis holds the per-tenant limit counters, shared by every API worker.
+    redis_host: str = "localhost"
+    redis_port: int = 6379
+    redis_password: SecretStr
+    redis_db: int = 0
+
+    # Per-tenant requests per second (src/core/rate_limit.py).
+    # Load tests set them sky-high (`make api-loadtest`).
+    rate_limit_reads_per_second: int = 100
+    rate_limit_writes_per_second: int = 200
+
     model_config = SettingsConfigDict(
         env_file=".env",
         case_sensitive=False,
@@ -40,6 +53,13 @@ class Settings(BaseSettings):
             port=self.postgres_port,
             database=self.postgres_db,
         )
+
+    @property
+    def redis_url(self) -> str:
+        """redis:// URL built from the REDIS_* settings."""
+        password = quote(self.redis_password.get_secret_value(), safe="")
+        host, port, db = self.redis_host, self.redis_port, self.redis_db
+        return f"redis://:{password}@{host}:{port}/{db}"
 
 
 # Built once, on first import; every module shares this instance.
